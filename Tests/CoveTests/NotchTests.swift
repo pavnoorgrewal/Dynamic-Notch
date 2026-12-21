@@ -1,0 +1,188 @@
+import AppKit
+import XCTest
+@testable import Cove
+
+final class NotchTests: XCTestCase {
+    func testHoverDelayAndExitGrace() {
+        var hover = NotchHover()
+        XCTAssertNil(hover.update(overCap: true, overPanel: false, expanded: false, now: 0))
+        XCTAssertNil(hover.update(overCap: true, overPanel: false, expanded: false, now: 0.05))
+        XCTAssertEqual(hover.update(overCap: true, overPanel: false, expanded: false, now: 0.13), true)
+        hover.reset(suppressUntilExit: false)
+        XCTAssertNil(hover.update(overCap: false, overPanel: false, expanded: true, now: 1))
+        XCTAssertNil(hover.update(overCap: false, overPanel: true, expanded: true, now: 1.09))
+        XCTAssertNil(hover.update(overCap: false, overPanel: false, expanded: true, now: 1.2))
+        XCTAssertEqual(hover.update(overCap: false, overPanel: false, expanded: true, now: 1.4), false)
+    }
+
+    func testEscapeSuppressesReopenUntilPointerLeaves() {
+        var hover = NotchHover()
+        hover.reset(suppressUntilExit: true)
+        XCTAssertNil(hover.update(overCap: true, overPanel: true, expanded: false, now: 0))
+        XCTAssertNil(hover.update(overCap: true, overPanel: true, expanded: false, now: 2))
+        XCTAssertNil(hover.update(overCap: false, overPanel: false, expanded: false, now: 2.1))
+        XCTAssertNil(hover.update(overCap: true, overPanel: false, expanded: false, now: 2.2))
+        XCTAssertEqual(hover.update(overCap: true, overPanel: false, expanded: false, now: 2.5), true)
+    }
+
+    func testDashboardLayoutRoundTripsAndMovesAcrossPages() throws {
+        var layout = DashboardLayout.standard
+        XCTAssertFalse(layout.place(.awake, page: 0))
+        XCTAssertTrue(layout.place(.media, page: 1, before: .awake))
+        layout.resize(.media, page: 1)
+        let mediaIndex = try XCTUnwrap(layout.pages[1].firstIndex { $0.widget == .media })
+        XCTAssertTrue(layout.pages[1][mediaIndex].wide)
+        XCTAssertEqual(layout.pages[1][mediaIndex + 1].widget, .awake)
+        XCTAssertEqual(layout.pages[0].filter { $0.widget == .media }.count, 0)
+        XCTAssertEqual(DashboardLayout.load(try JSONEncoder().encode(layout)), layout)
+        XCTAssertEqual(DashboardLayout.load(Data([0x01])), .standard)
+    }
+
+    func testCompactActivityPriority() {
+        XCTAssertEqual(CompactActivity.resolve(dragging: true, battery: true, focus: true, completed: true, playing: true), .fileDrop)
+        XCTAssertEqual(CompactActivity.resolve(dragging: false, battery: true, focus: true, completed: false, playing: true), .battery)
+        XCTAssertEqual(CompactActivity.resolve(dragging: false, battery: false, focus: true, completed: false, playing: true), .focus)
+        XCTAssertEqual(CompactActivity.resolve(dragging: false, battery: false, focus: false, completed: false, playing: true), .playback)
+    }
+
+    func testPresentationReturnsToIdleAndKeepsExpandedDestination() {
+        XCTAssertEqual(NotchPresentation(expanded: false, activity: .playback, tab: .today, widget: nil), .compact(.playback))
+        XCTAssertEqual(NotchPresentation(expanded: false, activity: .otherwise, tab: .media, widget: nil), .idle)
+        XCTAssertEqual(NotchPresentation(expanded: true, activity: .playback, tab: .media, widget: nil), .expanded(.media, nil))
+        XCTAssertEqual(NotchPresentation(expanded: true, activity: .otherwise, tab: .today, widget: .reminders),
+                       .expanded(.today, .reminders))
+    }
+
+    @MainActor
+    func testCapDestinationsHandlePlaybackAndFileDrag() {
+        let name = "Notch.presentation.test." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let media = MediaStore(defaults: defaults, running: { _ in false }, run: { _ in (0, "STOPPED") },
+                               musicCover: { _ in nil }, polls: false)
+        let state = CoveState(defaults: defaults, media: media)
+        XCTAssertEqual(state.presentation, .idle)
+        state.fileDragTargeted = true
+        state.refreshCompactActivity()
+        state.openCapDestination(preferMedia: true)
+        XCTAssertEqual(state.tab, .shelf)
+        state.fileDragTargeted = false
+        state.refreshCompactActivity()
+        state.openCapDestination(preferMedia: true)
+        XCTAssertEqual(state.tab, .today)
+        XCTAssertEqual(state.presentation, .idle)
+    }
+
+    func testAllPresentationFramesKeepTheSameTopCenter() {
+        func frame(_ presentation: NotchPresentation) -> NSRect {
+            DisplayLayout.frame(for: presentation, center: 756, anchor: 982, availableWidth: 1512,
+                                availableHeight: 982, idleSize: CGSize(width: 194, height: 32),
+                                compactSize: CGSize(width: 292, height: 37), profile: DisplayProfile())
+        }
+        let idle = frame(.idle)
+        let live = frame(.compact(.playback))
+        let media = frame(.expanded(.media, nil))
+        let dashboard = frame(.expanded(.today, nil))
+        XCTAssertLessThan(idle.width, live.width)
+        XCTAssertLessThan(live.width, media.width)
+        XCTAssertLessThan(media.width, dashboard.width)
+        XCTAssertLessThan(idle.height, live.height)
+        XCTAssertEqual([live, media, dashboard].map(\.maxY), [idle.maxY, idle.maxY, idle.maxY])
+        XCTAssertEqual([live, media, dashboard].map(\.midX), [idle.midX, idle.midX, idle.midX])
+    }
+
+    func testClipboardKindsAndLegacyPayload() throws {
+        XCTAssertEqual(ClipKind.classify("#17B"), .color)
+        XCTAssertEqual(ClipKind.classify("RGB(0, 160, 255)"), .color)
+        XCTAssertEqual(ClipKind.classify("https://example.com"), .link)
+        XCTAssertEqual(ClipKind.classify("func hello() {\n    print(1)\n}"), .code)
+        XCTAssertEqual(ClipKind.classify("rgb(256, 0, 0)"), .text)
+        let archived = Data(#"{"id":"321BCBDD-700B-4C40-AA98-D9244BD8A8A1","text":"Legacy note","captured":true}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(WorkspaceClip.self, from: archived).category, .text)
+    }
+
+    func testSpringCarriesPositionAndVelocityAcrossRapidReversals() {
+        let anchor: CGFloat = 982
+        let center: CGFloat = 756
+        func frame(_ size: CGSize) -> CGRect {
+            CGRect(x: center - size.width / 2, y: anchor - size.height, width: size.width, height: size.height)
+        }
+        let idle = frame(CGSize(width: 194, height: 32))
+        let dashboard = frame(CGSize(width: 504, height: 302))
+        let media = frame(CGSize(width: 396, height: 226))
+        let clipboard = frame(CGSize(width: 650, height: 295))
+        var motion = NotchFrameMotion(from: idle, to: dashboard, at: 0)
+        for (time, destination) in [(0.06, media), (0.11, clipboard), (0.17, idle), (0.24, media)] {
+            let old = motion.sample(at: time)
+            motion = NotchFrameMotion(from: old.frame, to: destination, at: time, replacing: motion)
+            let new = motion.sample(at: time)
+            XCTAssertEqual(new.frame.width, old.frame.width, accuracy: 0.00001)
+            XCTAssertEqual(new.frame.height, old.frame.height, accuracy: 0.00001)
+            XCTAssertEqual(new.velocity.width, old.velocity.width, accuracy: 0.00001)
+            XCTAssertEqual(new.velocity.height, old.velocity.height, accuracy: 0.00001)
+            XCTAssertEqual(new.frame.midX, center, accuracy: 0.00001)
+            XCTAssertEqual(new.frame.maxY, anchor, accuracy: 0.00001)
+        }
+        XCTAssertEqual(motion.sample(at: 1).frame, media)
+        XCTAssertTrue(motion.sample(at: 1).settled)
+    }
+
+    func testDockHoverBridgeAndTransparentCorners() {
+        let bounds = CGRect(x: 0, y: 0, width: 504, height: 302)
+        let chrome = NotchChrome(bounds: bounds, compactHeight: 37, expandedHeight: 302)
+        let shape = CoveSilhouette(capHeight: 32, notched: true)
+        let dock = chrome.dock(width: 198)
+        let bridge = CGPoint(x: dock.midX, y: chrome.surface.maxY + 2)
+        XCTAssertTrue(chrome.contains(bridge, shape: shape, dockWidth: 198, hover: true))
+        XCTAssertFalse(chrome.contains(bridge, shape: shape, dockWidth: 198, hover: false))
+        XCTAssertTrue(chrome.contains(CGPoint(x: dock.midX, y: dock.midY), shape: shape, dockWidth: 198, hover: false))
+        XCTAssertFalse(chrome.contains(CGPoint(x: 20, y: dock.midY), shape: shape, dockWidth: 198, hover: true))
+        XCTAssertFalse(chrome.contains(CGPoint(x: 0, y: chrome.surface.maxY - 1), shape: shape, dockWidth: 198, hover: false))
+    }
+
+    func testLayoutsFitScaledDisplaysAndKeepMediaDetailsAnchored() {
+        let screens: [CGRect] = [
+            CGRect(x: 0, y: 0, width: 1024, height: 640),
+            CGRect(x: -1440, y: 0, width: 1440, height: 900),
+            CGRect(x: 0, y: 0, width: 1512, height: 982),
+            CGRect(x: 1512, y: -180, width: 2560, height: 1440)
+        ]
+        for (index, screen) in screens.enumerated() {
+            let camera = index == 2 ? CGRect(x: screen.midX - 94, y: screen.maxY - 32, width: 188, height: 32) : nil
+            let layout = DisplayLayout(screenFrame: screen, visibleFrame: screen.insetBy(dx: 0, dy: 24),
+                                       cameraArea: camera, topInset: camera?.height ?? 0,
+                                       profile: DisplayProfile(widthScale: 1.28, heightScale: 1.28,
+                                                               virtualOffset: -0.8, fullscreen: true))
+            let player = layout.frame(for: .expanded(.media, nil))
+            let queue = layout.frame(for: .expanded(.media, nil), mediaSection: .queue)
+            XCTAssertEqual(player.width, queue.width)
+            XCTAssertGreaterThan(queue.height, player.height)
+            for tab in CoveTab.allCases {
+                let frame = layout.frame(for: .expanded(tab, nil))
+                XCTAssertEqual(frame.maxY, layout.anchor, accuracy: 0.00001)
+                XCTAssertEqual(frame.midX, layout.center, accuracy: 0.00001)
+                XCTAssertTrue(screen.contains(frame))
+            }
+        }
+    }
+
+    @MainActor
+    func testShelfBatchKeepsOrderAndDeduplicates() async throws {
+        let name = "Notch.drop.test." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let media = MediaStore(defaults: defaults, running: { _ in false }, run: { _ in (0, "STOPPED") },
+                               musicCover: { _ in nil }, polls: false)
+        let state = CoveState(defaults: defaults, media: media)
+        let first = URL(string: "https://example.com/first")!
+        let second = URL(string: "https://example.com/second")!
+        let providers = [first, second, first].map { NSItemProvider(object: $0 as NSURL) }
+        XCTAssertTrue(state.acceptFiles(providers))
+        let timeout = Date.now.addingTimeInterval(3)
+        while state.shelfReceipt == nil && Date.now < timeout {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(state.files.map(\.url), [first, second])
+        XCTAssertEqual(state.shelfReceipt, "Added 2 items")
+    }
+}
