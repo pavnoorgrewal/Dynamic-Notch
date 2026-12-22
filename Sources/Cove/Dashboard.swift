@@ -128,7 +128,7 @@ struct DashboardIcon: View {
     let tile: DashboardLayout.Tile
     var unit: CGFloat = 74
     var highlighted = false
-    private var tileSide: CGFloat { min(47, unit * 0.73) }
+    private var tileSide: CGFloat { min(43, unit * 0.69) }
     private var tileRadius: CGFloat { tileSide * 0.26 }
 
     var body: some View {
@@ -146,13 +146,13 @@ struct DashboardIcon: View {
             .foregroundStyle(tile.widget.tint)
             .frame(width: tile.wide ? tileSide + unit : tileSide, height: tileSide)
             .background {
-                RoundedRectangle(cornerRadius: tileRadius)
-                    .fill(LinearGradient(colors: [tile.widget.tint.opacity(highlighted ? 0.29 : 0.20),
+                RoundedRectangle(cornerRadius: tileRadius, style: .continuous)
+                    .fill(LinearGradient(colors: [tile.widget.tint.opacity(highlighted ? 0.27 : 0.15),
                                                   .white.opacity(highlighted ? 0.10 : 0.055)],
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
             }
             .overlay {
-                RoundedRectangle(cornerRadius: tileRadius).strokeBorder(.white.opacity(highlighted ? 0.21 : 0.095))
+                RoundedRectangle(cornerRadius: tileRadius, style: .continuous).strokeBorder(.white.opacity(highlighted ? 0.15 : 0.065))
             }
             .accessibilityHidden(true)
             Text(tile.widget.title)
@@ -160,7 +160,7 @@ struct DashboardIcon: View {
                 .foregroundStyle(paper.opacity(0.93))
                 .lineLimit(1)
         }
-        .frame(width: tile.wide ? unit * 2 + 8 : unit, height: tileSide + 23)
+        .frame(width: tile.wide ? unit * 2 + 8 : unit, height: tileSide + 20)
         .contentShape(RoundedRectangle(cornerRadius: 12))
     }
 }
@@ -179,19 +179,19 @@ struct DashboardView: View {
                 } label: {
                     Image(systemName: "square.grid.2x2.fill")
                         .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 25, height: 25)
-                        .background(.white.opacity(0.10), in: Circle())
+                        .frame(width: 23, height: 23)
+                        .background(.white.opacity(0.055), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("First dashboard page")
                 .help("First dashboard page")
                 Spacer()
-                IconAction("Edit dashboard", icon: "arrow.up.right", action: edit)
+                IconAction("Edit dashboard", icon: "slider.horizontal.3", diameter: 23, action: edit)
             }
             GeometryReader { geometry in
                 let unit = min(84, max(45, (geometry.size.width - 32) / 5))
                 ScrollView {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 6) {
                         if state.dashboard.pages[state.dashboardPage].isEmpty {
                             Text("This page is empty.").foregroundStyle(muted).padding(24)
                         }
@@ -225,8 +225,8 @@ struct DashboardView: View {
             HStack(spacing: 3) {
                 ForEach(0..<DashboardLayout.pageCount, id: \.self) { page in
                     Button { state.dashboardPage = page } label: {
-                        Circle().fill(.white.opacity(page == state.dashboardPage ? 0.9 : 0.28))
-                            .frame(width: 4, height: 4)
+                        Capsule().fill(.white.opacity(page == state.dashboardPage ? 0.83 : 0.25))
+                            .frame(width: page == state.dashboardPage ? 9 : 4, height: 4)
                             .frame(width: 18, height: 11)
                             .contentShape(Rectangle())
                     }
@@ -247,6 +247,7 @@ struct DashboardEditor: View {
     @State private var query = ""
     @State private var category = "All"
     @State private var blocked = false
+    @State private var confirmReset = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -307,7 +308,14 @@ struct DashboardEditor: View {
                             (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query))
                     }) { widget in
                         Button { _ = place(widget.rawValue) } label: {
-                            Label(widget.title, systemImage: widget.icon).frame(maxWidth: .infinity, alignment: .leading)
+                            HStack(spacing: 7) {
+                                Image(systemName: widget.icon)
+                                    .foregroundStyle(widget.tint)
+                                    .frame(width: 18)
+                                Text(widget.title).lineLimit(1)
+                            }
+                            .font(.system(size: 12, weight: .medium))
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .buttonStyle(.borderless)
                         .padding(6)
@@ -321,7 +329,12 @@ struct DashboardEditor: View {
                     Button("Standard") { draft = .standard; blocked = false }
                     Button("Essentials") { draft = .essentials; blocked = false }
                 }.fixedSize()
-                Button("Reset") { draft = .standard; blocked = false }
+                Button("Reset…") { confirmReset = true }
+                    .confirmationDialog("Reset the dashboard draft?", isPresented: $confirmReset) {
+                        Button("Reset", role: .destructive) { draft = .standard; blocked = false }
+                    } message: {
+                        Text("Choose Done to save the reset.")
+                    }
                 if blocked { Text("Page is full").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)

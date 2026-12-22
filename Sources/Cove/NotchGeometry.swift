@@ -51,7 +51,7 @@ struct DisplayLayout {
     }
 
     var compactSize: CGSize {
-        CGSize(width: notchWidth.map { $0 + 88 } ?? 202, height: notchWidth == nil ? 31 : idleSize.height + 3)
+        CGSize(width: notchWidth.map { $0 + 76 } ?? 186, height: notchWidth == nil ? 31 : idleSize.height + 3)
     }
 
     var capHeight: CGFloat { idleSize.height }
@@ -76,11 +76,11 @@ struct DisplayLayout {
             let content: CGSize
             switch tab {
             case .media:
-                content = CGSize(width: 400, height: mediaSection == .player ? 183 : 296)
-            case .clipboard: content = CGSize(width: 628, height: 246)
-            case .agenda: content = CGSize(width: 490, height: 252)
-            case .today where widget == nil: content = CGSize(width: 470, height: 258)
-            case .shelf: content = CGSize(width: 448, height: 208)
+                content = CGSize(width: 370, height: mediaSection == .player ? 173 : 288)
+            case .clipboard: content = CGSize(width: 586, height: 233)
+            case .agenda: content = CGSize(width: 468, height: 242)
+            case .today where widget == nil: content = CGSize(width: 448, height: 235)
+            case .shelf: content = CGSize(width: 422, height: 188)
             case .today:
                 switch widget {
                 case .weather, .awake, .shortcuts: content = CGSize(width: 432, height: 226)
@@ -102,7 +102,7 @@ struct DisplayLayout {
 
 struct NotchChrome {
     static let dockHeight: CGFloat = 29
-    static let dockGap: CGFloat = 7
+    static let dockGap: CGFloat = 6
     static let dockBottom: CGFloat = 3
     static let dockReserve = dockHeight + dockGap + dockBottom
 
@@ -111,15 +111,13 @@ struct NotchChrome {
     let expandedHeight: CGFloat
 
     var reveal: CGFloat {
-        // A normal expanded panel keeps the same reveal across destination changes.
-        let travel = max(1, min(151, (expandedHeight - compactHeight) * 0.92))
-        let progress = (bounds.height - compactHeight) / travel
-        return Self.ease(progress)
+        let travel = max(1, min(128, expandedHeight - compactHeight))
+        return Self.ease((bounds.height - compactHeight) / travel)
     }
 
-    var dockReveal: CGFloat {
-        Self.ease((reveal - 0.08) / 0.82)
-    }
+    var dockReveal: CGFloat { Self.ease((reveal - 0.24) / 0.70) }
+
+    var contentReveal: CGFloat { Self.ease((reveal - 0.14) / 0.78) }
 
     var surface: CGRect {
         CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width,
@@ -174,7 +172,8 @@ struct NotchFrameMotion {
     init(from frame: CGRect, to target: CGRect, at now: TimeInterval, replacing previous: Self? = nil,
          speed: Double = 1) {
         let inherited = previous?.sample(at: now, speed: speed)
-        let frequency: CGFloat = target.height < frame.height ? 31 : 26
+        let collapsing = target.height < frame.height && target.width < frame.width
+        let frequency: CGFloat = collapsing ? 34 : 27
         width = Axis(start: frame.width, end: target.width, velocity: inherited?.velocity.width ?? 0, frequency: frequency)
         height = Axis(start: frame.height, end: target.height, velocity: inherited?.velocity.height ?? 0, frequency: frequency)
         self.target = target
@@ -186,7 +185,7 @@ struct NotchFrameMotion {
         let elapsed = max(0, now - startedAt) * speed
         let x = width.sample(seconds: elapsed)
         let y = height.sample(seconds: elapsed)
-        let settled = elapsed >= 0.48 ||
+        let settled = elapsed >= 0.40 ||
             (abs(x.position - target.width) < 0.28 && abs(y.position - target.height) < 0.28 &&
              abs(x.velocity) < 8 && abs(y.velocity) < 8)
         let size = CGSize(width: max(1, x.position), height: max(1, y.position))

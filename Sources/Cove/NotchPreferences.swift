@@ -41,8 +41,8 @@ struct NotchSettings: View {
     let diagnostics: () -> String
     @AppStorage("Cove.display") private var display: String?
     @AppStorage("Notch.hoverEnabled") private var hover = true
-    @AppStorage("Notch.hoverDelay") private var hoverDelay = 0.12
-    @AppStorage("Notch.collapseDelay") private var collapseDelay = 0.18
+    @AppStorage("Notch.hoverDelay") private var hoverDelay = 0.09
+    @AppStorage("Notch.collapseDelay") private var collapseDelay = 0.14
     @AppStorage("Notch.pinOpen") private var pin = false
     @AppStorage("Notch.dismissOutside") private var dismissOutside = true
     @AppStorage("Notch.idleMark") private var idleMark = false

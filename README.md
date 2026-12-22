@@ -97,6 +97,25 @@ The before-and-after capture set is in `dist/Visual Review`. It uses the actual 
 - **Packaging.** The macOS ZIP contains an ad hoc signed universal build with the existing bundle identifier. The extracted app passed signature verification and launched on Apple silicon.
 - **Remaining checks.** A physical external display, Intel execution, live account playback, live Calendar and Reminders writes, camera preview and fullscreen Space changes were outside the verified matrix. Shelf acceptance and drag retention were exercised independently. An end-to-end Finder drag and Quick Look on a real file remain unverified. Apple's core MediaPlayer Markdown endpoint did not render through the browser tool.
 
+### 3.0.1 visual and motion review
+
+The eight-page visual brief and the supplied MOV guided the camera edge, compact activity, inline player, dashboard, editor, Clipboard, Shelf, Calendar and immersive view. The reference uses lower-edge transparency to carry desktop color into the notch. The 3.0.1 build keeps the camera band black and darkens the middle before opening into a translucent lower edge. The player and dock use smaller controls, and the transport stays centered with or without an adjacent queue. The existing camera notch and notchless island each retain their own outline. [Droppy notch guide](https://getdroppy.app/docs/notch) · [NotchNook](https://getnotchnook.com/) · [Alcove](https://tryalcove.com/) · [Apple motion guidance](https://developer.apple.com/design/human-interface-guidelines/motion)
+
+| Surface | 3.0.0 | 3.0.1 |
+| --- | ---: | ---: |
+| Compact playback | 273 × 35 pt | 261 × 35 pt |
+| Player with dock | 400 × 215 pt | 370 × 205 pt |
+| Dashboard with dock | 470 × 290 pt | 448 × 267 pt |
+| Calendar with dock | 490 × 284 pt | 468 × 274 pt |
+| Clipboard with dock | 628 × 278 pt | 586 × 265 pt |
+| Shelf with dock | 448 × 240 pt | 422 × 220 pt |
+
+The final pass used actual SwiftUI views hosted in AppKit capture windows at the MacBook's built-in display scale, plus simulated 1024 × 640 layouts. Both capture sets use matching sample content and scale. The underlying media provider logic is the unified 3.0 implementation. The fixture sets avoid exposing account data and include screenshots of unconnected widgets. Colored desktop glass captures use an isolated test backdrop and simulated camera silhouette.
+
+- **Verified.** All 19 tests passed. The running AppKit controller passed hover, dock traversal, transparent-corner dismissal, rapid routes, Escape suppression and Shelf drag retention. A separate capture run rendered 96 intermediate samples through 32 reversals and destination changes. It checked the anchor and final frame. The built ZIP extracted, its universal binary and ad hoc signature verified, and the app launched on Apple silicon.
+- **Idle sample.** With hover and desktop-media detection disabled for an isolated launch, three samples showed 0.3–0.4% CPU and approximately 74 MiB RSS. This is a short local observation.
+- **MacBook checks.** Inspect the physical camera seam directly under bright and dark menu bars. Check with Reduce Motion and Reduce Transparency enabled system-wide, then test native fullscreen Spaces, external displays and wake. Verify live Music/Spotify/VLC switching with Automation permission, real Finder drag-in and drag-out, Quick Look, connected Agenda and Reminders, and camera activation. The screenshots use fixture playback and the immersive screenshot shows the existing app view in a test window.
+
 ### Source map
 
 - `CoveApp.swift`, `NotchGeometry.swift`, `CoveState.swift`, `CoveViews.swift`, `NotchPreferences.swift` and `AdvancedPreferences.swift` coordinate the panel, routes, appearance and settings.

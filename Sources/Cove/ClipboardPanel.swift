@@ -89,7 +89,7 @@ struct ClipboardPanel: View {
                             .accessibilityLabel("Clear clipboard search")
                     }
                 }
-                .padding(.horizontal, 8).frame(height: 25)
+                .padding(.horizontal, 8).frame(height: 23)
                 .background(.white.opacity(0.075), in: RoundedRectangle(cornerRadius: 8))
 
                 Toggle("Capture", isOn: $store.capture).toggleStyle(.switch).controlSize(.small)
@@ -105,7 +105,7 @@ struct ClipboardPanel: View {
                     ScrollView(.horizontal) {
                         LazyHStack(spacing: 9) {
                             ForEach(entries) { entry in
-                                card(entry, height: min(142, max(86, geometry.size.height - 4)))
+                                card(entry, height: min(132, max(78, geometry.size.height - 4)))
                             }
                         }
                         .padding(.vertical, 2)
@@ -160,57 +160,67 @@ struct ClipboardPanel: View {
     }
 
     private func card(_ entry: WorkspaceClip, height: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(entry.category.rawValue).font(.system(size: 10, weight: .semibold)).foregroundStyle(muted)
-                Spacer()
-                if let date = entry.date { Text(date, style: .relative).font(.caption2).foregroundStyle(muted) }
+        VStack(spacing: 0) {
+            preview(entry, height: max(50, height - 27))
+                .frame(maxWidth: .infinity)
+                .frame(height: max(50, height - 27))
+                .clipped()
+                .onDrag { drag(entry) }
+            HStack(spacing: 4) {
+                Text(entry.category.rawValue).font(.system(size: 10, weight: .medium))
+                if let date = entry.date {
+                    Text(date, style: .relative).font(.system(size: 9)).lineLimit(1)
+                }
+                Spacer(minLength: 1)
                 IconAction(entry.favorite == true ? "Remove favorite" : "Add favorite",
-                           icon: entry.favorite == true ? "star.fill" : "star") { store.toggleFavorite(entry.id) }
-            }
-            Group {
-                if entry.category == .image, let payload = entry.payload, let image = NSImage(data: payload) {
-                    Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: max(20, height - 66))
-                        .accessibilityLabel(entry.text)
-                } else if entry.category == .color, let rgb = ClipKind.colorComponents(entry.text.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 8).fill(Color(red: rgb[0], green: rgb[1], blue: rgb[2]))
-                        Text(entry.text).font(.system(.caption, design: .monospaced).bold())
-                            .foregroundStyle(0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] > 0.58 ? .black : .white)
-                            .lineLimit(1)
-                    }
-                    .frame(height: 43)
-                } else if entry.category == .link, let host = URL(string: entry.text)?.host() {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Label(host, systemImage: "link").font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                        Text(entry.text).font(.system(size: 10)).foregroundStyle(muted).lineLimit(2)
-                    }
-                } else {
-                    Text(entry.category == .file ? (URL(string: entry.text)?.lastPathComponent ?? entry.text) : entry.text)
-                        .font(.system(size: 12, design: entry.category == .code ? .monospaced : .default))
-                        .lineLimit(4)
+                           icon: entry.favorite == true ? "star.fill" : "star", diameter: 20) {
+                    store.toggleFavorite(entry.id)
+                }
+                IconAction(copied == entry.id ? "Copied" : "Copy",
+                           icon: copied == entry.id ? "checkmark" : "document.on.document", diameter: 20) {
+                    store.copy(entry)
+                    copied = entry.id
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .onDrag { drag(entry) }
-            Spacer(minLength: 2)
-            Button {
-                store.copy(entry)
-                copied = entry.id
-            } label: {
-                Label(copied == entry.id ? "Copied" : "Copy", systemImage: copied == entry.id ? "checkmark" : "document.on.document")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(copied == entry.id ? accent : muted)
-                    .contentTransition(.opacity)
-            }
-            .buttonStyle(NotchButtonStyle())
+            .foregroundStyle(muted)
+            .padding(.horizontal, 6)
+            .frame(height: 27)
         }
-        .padding(9).frame(width: 146, height: height).coveCard()
-        .overlay { RoundedRectangle(cornerRadius: NotchDesign.cardRadius)
-            .strokeBorder(accent.opacity(copied == entry.id ? 0.55 : 0)).allowsHitTesting(false) }
+        .frame(width: 132, height: height)
+        .background(NotchDesign.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 12)
+            .strokeBorder(accent.opacity(copied == entry.id ? 0.45 : 0)).allowsHitTesting(false) }
         .contextMenu {
             Button("Edit tags…") { tags = (entry.tags ?? []).joined(separator: ", "); editing = entry.id }
             Button("Delete", role: .destructive) { store.remove(entry.id) }
+        }
+    }
+
+    @ViewBuilder private func preview(_ entry: WorkspaceClip, height: CGFloat) -> some View {
+        if entry.category == .image, let payload = entry.payload, let image = NSImage(data: payload) {
+            Image(nsImage: image).resizable().scaledToFill()
+                .frame(width: 132, height: height)
+                .accessibilityLabel(entry.text)
+        } else if entry.category == .color, let rgb = ClipKind.colorComponents(entry.text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            ZStack {
+                Color(red: rgb[0], green: rgb[1], blue: rgb[2])
+                Text(entry.text).font(.system(.caption, design: .monospaced).bold())
+                    .foregroundStyle(0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] > 0.48 ? .black : .white)
+                    .lineLimit(1)
+            }
+        } else if entry.category == .link, let host = URL(string: entry.text)?.host() {
+            VStack(spacing: 7) {
+                Image(systemName: "link").font(.system(size: 16, weight: .medium)).foregroundStyle(accent)
+                Text(host).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+            }.padding(7).accessibilityLabel(entry.text)
+        } else {
+            let text = entry.category == .file ? (URL(string: entry.text)?.lastPathComponent ?? entry.text) : entry.text
+            Text(text)
+                .font(.system(size: 11, design: entry.category == .code ? .monospaced : .default))
+                .lineLimit(5)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(9)
         }
     }
 

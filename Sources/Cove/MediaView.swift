@@ -33,7 +33,6 @@ struct MediaView: View {
     @State private var outputs: [OutputDevice] = []
     @State private var selectedOutput: AudioDeviceID = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         VStack(spacing: 7) {
@@ -219,20 +218,20 @@ struct MediaView: View {
         let artwork = localPlayer ? queue.artwork : media.artwork
         let duration = localPlayer ? queue.duration : media.canSeek ? external?.duration ?? 0 : 0
         let tint = preferences.options.artworkTint && !localPlayer ? media.artworkAccent.map(Color.init(nsColor:)) ?? accent : accent
-        return VStack(spacing: 8) {
-            HStack(spacing: 12) {
+        return VStack(spacing: 6) {
+            HStack(spacing: 10) {
                 if showsArtwork { cover(artwork) }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title ?? "Now Playing")
-                        .font(.system(size: 17, weight: .semibold)).lineLimit(1)
+                        .font(.system(size: 15, weight: .semibold)).lineLimit(1)
                     if let artist, !artist.isEmpty {
-                        Text(artist).font(.system(size: 12)).foregroundStyle(muted).lineLimit(1)
+                        Text(artist).font(.system(size: 11)).foregroundStyle(muted).lineLimit(1)
                     } else if title == nil {
                         Text(media.error ?? "Play something on your Mac.").font(.system(size: 11))
                             .foregroundStyle(muted).lineLimit(2)
                     }
                     if !localPlayer, let album = external?.album, album != artist {
-                        Text(album).font(.system(size: 10)).foregroundStyle(muted).lineLimit(1)
+                        Text(album).font(.system(size: 10)).foregroundStyle(muted.opacity(0.86)).lineLimit(1)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -245,25 +244,29 @@ struct MediaView: View {
                 }
             }
 
-            HStack(spacing: 7) {
-                if localPlayer, preferences.options.showQueue {
-                    sideButton("Playing Next", "list.bullet", selected: section == .queue) {
-                        section = section == .queue ? .player : .queue
+            ZStack {
+                HStack {
+                    if localPlayer, preferences.options.showQueue {
+                        sideButton("Playing Next", "list.bullet", selected: section == .queue) {
+                            section = section == .queue ? .player : .queue
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    if !outputs.isEmpty || section == .output {
+                        sideButton("Sound output", "speaker.wave.2", selected: section == .output) {
+                            refreshOutputs()
+                            section = section == .output ? .player : .output
+                        }
                     }
                 }
-                Spacer(minLength: 0)
                 if title != nil || localPlayer {
                     transport(playing: playing)
                 } else if media.error != nil {
                     Button("Retry Automation", action: media.retryAutomation)
                         .buttonStyle(.borderless).font(.system(size: 11))
                 }
-                Spacer(minLength: 0)
-                sideButton("Sound output", "speaker.wave.2", selected: section == .output) {
-                    refreshOutputs()
-                    section = section == .output ? .player : .output
-                }
             }
+            .frame(height: 30)
         }
         .padding(.horizontal, 2)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: title)
@@ -297,12 +300,7 @@ struct MediaView: View {
     }
 
     @ViewBuilder private func cover(_ image: NSImage?) -> some View {
-        let art = NotchArtwork(image: image, size: 64, radius: 13)
-            .overlay {
-                RoundedRectangle(cornerRadius: 13)
-                    .strokeBorder(preferences.options.artworkTint && !reduceTransparency ? peach.opacity(0.20) : .clear)
-                    .allowsHitTesting(false)
-            }
+        let art = NotchArtwork(image: image, size: 56, radius: 11)
             .accessibilityHidden(true)
 
         if localPlayer { art }
@@ -337,10 +335,10 @@ struct MediaView: View {
     private func transportButton(_ title: String, _ icon: String, primary: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: primary ? 22 : 16, weight: .semibold))
+                .font(.system(size: primary ? 19 : 14, weight: .semibold))
                 .foregroundStyle(primary ? .white : paper.opacity(0.84))
-                .frame(width: primary ? 43 : 37, height: 32)
-                .background(.white.opacity(primary ? 0.11 : 0), in: Capsule())
+                .frame(width: primary ? 37 : 32, height: 30)
+                .background(.white.opacity(primary ? 0.075 : 0), in: Capsule())
                 .contentShape(Rectangle())
         }
         .buttonStyle(NotchButtonStyle(radius: 14))
@@ -353,7 +351,7 @@ struct MediaView: View {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(selected ? paper : muted)
-                .frame(width: 32, height: 28)
+                .frame(width: 28, height: 26)
                 .background(.white.opacity(selected ? 0.16 : 0), in: Capsule())
                 .contentShape(Capsule())
         }
@@ -394,7 +392,7 @@ struct MediaView: View {
                                     if selected { Image(systemName: "checkmark").foregroundStyle(accent) }
                                 }
                                 .font(.system(size: 11, weight: selected ? .semibold : .medium))
-                                .padding(.horizontal, 8).frame(height: 26)
+                                .padding(.horizontal, 8).frame(height: 24)
                                 .background(.white.opacity(selected ? 0.13 : 0.035), in: RoundedRectangle(cornerRadius: 8))
                                 .contentShape(RoundedRectangle(cornerRadius: 8))
                             }
@@ -405,9 +403,8 @@ struct MediaView: View {
                 }
             }
         }
-        .padding(8)
+        .padding(.vertical, 5)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .coveCard()
     }
 
     private func outputIcon(_ name: String) -> String {
@@ -530,7 +527,7 @@ struct PlaybackMark: View {
                     let phase = playing && !reduceMotion ? context.date.timeIntervalSinceReferenceDate * 6 : 0
                     let pulse = playing ? (1 + sin(phase + Double(index) * 1.12)) / 2 : 0
                     Capsule().fill(color.opacity(playing ? 0.94 : 0.45))
-                        .frame(width: 2, height: 4 + weight * (3 + pulse * 8))
+                        .frame(width: 2, height: playing ? 4 + weight * (3 + pulse * 8) : 4)
                 }
             }
             .frame(width: 18, height: 15)

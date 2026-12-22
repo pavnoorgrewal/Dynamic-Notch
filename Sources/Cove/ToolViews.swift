@@ -13,7 +13,7 @@ struct ShelfView: View {
 
     private var instruction: String {
         if targeted { return "Release to add to Shelf" }
-        return state.shelfMessage ?? state.shelfReceipt ?? "Drag files out when you need them."
+        return state.shelfMessage ?? state.shelfReceipt ?? ""
     }
 
     var body: some View {
@@ -43,25 +43,28 @@ struct ShelfView: View {
                             detail: state.shelfMessage ?? "Drag them back out when you need them.")
             } else {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 7)], spacing: 7) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: 7)], spacing: 7) {
                         ForEach(state.files) { file in
                             ShelfFileRow(file: file) { state.removeFile(file) }
                         }
                     }
                     .padding(1)
                 }
-                Label(instruction, systemImage: targeted ? "tray.and.arrow.down" : state.shelfReceipt != nil ? "checkmark.circle" : "tray")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(state.shelfMessage == nil ? muted : peach)
-                    .lineLimit(1)
-                    .contentTransition(.opacity)
+                if !instruction.isEmpty {
+                    Label(instruction, systemImage: targeted ? "tray.and.arrow.down" : state.shelfReceipt != nil ? "checkmark.circle" : "tray")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(state.shelfMessage == nil ? muted : peach)
+                        .lineLimit(1)
+                        .contentTransition(.opacity)
+                }
             }
         }
         .padding(10)
-        .background(NotchDesign.card, in: RoundedRectangle(cornerRadius: NotchDesign.cardRadius))
+        .background(targeted ? accent.opacity(0.075) : NotchDesign.card,
+                    in: RoundedRectangle(cornerRadius: NotchDesign.cardRadius))
         .overlay {
             RoundedRectangle(cornerRadius: NotchDesign.cardRadius)
-                .strokeBorder(accent.opacity(targeted ? 0.60 : 0.13), style: StrokeStyle(dash: targeted ? [] : [4, 4]))
+                .strokeBorder(accent.opacity(targeted ? 0.54 : state.files.isEmpty ? 0.16 : 0), style: StrokeStyle(dash: targeted ? [] : [4, 4]))
                 .allowsHitTesting(false)
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: targeted)
@@ -81,19 +84,24 @@ private struct ShelfFileRow: View {
 
     var body: some View {
         let url = resolvedURL ?? file.originalURL
-        HStack(spacing: 7) {
+        VStack(spacing: 5) {
             Group {
                 if let thumbnail { Image(nsImage: thumbnail).resizable().scaledToFit() }
-                else { Image(systemName: url.isFileURL ? "doc" : "link").foregroundStyle(accent) }
+                else {
+                    Image(systemName: url.isFileURL ? "doc" : "link")
+                        .font(.system(size: 19, weight: .medium)).foregroundStyle(accent)
+                }
             }
-            .frame(width: 22, height: 22)
+            .frame(width: 34, height: 34)
             .accessibilityHidden(true)
-            Text(url.isFileURL ? url.lastPathComponent : url.host ?? url.absoluteString).font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 0)
+            Text(url.isFileURL ? url.lastPathComponent : url.host ?? url.absoluteString)
+                .font(.system(size: 10, weight: .medium))
+                .lineLimit(1).truncationMode(.middle)
         }
-        .padding(7)
-        .background(.white.opacity(hovered ? 0.12 : 0.065), in: RoundedRectangle(cornerRadius: 8))
-        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, minHeight: 66)
+        .background(.white.opacity(hovered ? 0.11 : 0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 10))
         .onHover { hovered = $0 }
         .animation(reducedMotion ? nil : .easeOut(duration: 0.12), value: hovered)
         .task(id: file.id) {
@@ -183,12 +191,13 @@ struct AgendaView: View {
             if composing { eventComposer }
             else {
                 GeometryReader { geometry in
+                    let columnHeight = max(0, geometry.size.height - 3)
                     HStack(spacing: 8) {
                         selectedDay
-                        month(rowHeight: min(19, max(14, (geometry.size.height - 77) / 6)))
+                        month(rowHeight: min(18, max(12, (columnHeight - 66) / 6)))
                             .frame(width: min(224, max(141, geometry.size.width * 0.45)))
                     }
-                    .frame(maxHeight: .infinity)
+                    .frame(height: columnHeight, alignment: .top)
                 }
             }
         }
@@ -271,12 +280,12 @@ struct AgendaView: View {
         let days = monthDays(for: agenda.date, calendar: calendar)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 5) {
-                Text(agenda.date, format: .dateTime.month(.wide).year())
+                Text(agenda.date, format: .dateTime.month(.abbreviated).year())
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                IconAction("Previous month", icon: "chevron.left") { shiftMonth(-1) }
-                IconAction("Next month", icon: "chevron.right") { shiftMonth(1) }
+                IconAction("Previous month", icon: "chevron.left", diameter: 23) { shiftMonth(-1) }
+                IconAction("Next month", icon: "chevron.right", diameter: 23) { shiftMonth(1) }
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: weekdays.count),
                       spacing: 2) {
@@ -337,7 +346,7 @@ struct AgendaView: View {
                                         .font(.system(size: 10, design: .monospaced)).foregroundStyle(muted)
                                 }
                                 Spacer()
-                                IconAction("Event details", icon: "info.circle") { details = event }
+                                IconAction("Event details", icon: "info.circle", diameter: 22) { details = event }
                                     .popover(isPresented: Binding(get: { details?.id == event.id }, set: { if !$0 { details = nil } })) {
                                         VStack(alignment: .leading, spacing: 7) {
                                             Text(event.title).font(.headline)

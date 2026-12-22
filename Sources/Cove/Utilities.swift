@@ -180,34 +180,28 @@ struct ImmersivePlayer: View {
                 if let artwork = media.artwork, !reduceTransparency {
                     Image(nsImage: artwork).resizable().scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height)
-                        .clipped().blur(radius: 75).opacity(0.45)
+                        .clipped().blur(radius: 58).opacity(0.52)
+                    LinearGradient(colors: [.black.opacity(0.28), .black.opacity(0.08), .black.opacity(0.8)],
+                                   startPoint: .top, endPoint: .bottom)
                 }
                 VStack(spacing: 16) {
                     TimelineView(.periodic(from: .now, by: 15)) { context in
                         VStack(spacing: 4) {
                             Text(context.date, format: .dateTime.hour().minute())
-                                .font(.system(size: 42, weight: .medium)).monospacedDigit()
+                                .font(.system(size: 34, weight: .medium)).monospacedDigit()
                             Text(context.date, format: .dateTime.weekday(.wide).month(.wide).day())
                                 .font(.callout).foregroundStyle(muted)
                         }
                     }
-                    let coverSize = min(330, max(130, geometry.size.height * 0.42))
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 24).fill(ink)
-                        if let artwork = media.artwork {
-                            Image(nsImage: artwork).resizable().scaledToFill().accessibilityHidden(true)
-                        } else {
-                            Image(systemName: "waveform").font(.system(size: 38)).foregroundStyle(accent)
-                        }
-                    }
-                    .frame(width: coverSize, height: coverSize)
-                    .clipShape(RoundedRectangle(cornerRadius: 24))
-                    .shadow(color: .black.opacity(0.4), radius: 22, y: 14)
+                    let coverSize = min(320, max(124, geometry.size.height * 0.40))
+                    NotchArtwork(image: media.artwork, size: coverSize, radius: 24)
+                        .accessibilityHidden(true)
+                        .shadow(color: .black.opacity(0.3), radius: 18, y: 12)
                     VStack(spacing: 3) {
                         Text(media.track?.title ?? "Nothing playing").font(.title2.bold()).lineLimit(1)
-                        if let artist = media.track?.artist { Text(artist).foregroundStyle(muted).lineLimit(1) }
+                        if let artist = media.track?.artist, !artist.isEmpty { Text(artist).foregroundStyle(muted).lineLimit(1) }
                     }
-                    if let track = media.track, media.live, track.duration > 0 {
+                    if let track = media.track, media.canSeek {
                         TimelineView(.periodic(from: .now, by: 0.3)) { _ in
                             Slider(value: Binding(get: { min(track.duration, seekDraft ?? media.elapsedPosition()) },
                                                   set: { seekDraft = $0 }),
@@ -225,7 +219,11 @@ struct ImmersivePlayer: View {
                 .frame(maxWidth: min(geometry.size.width - 32, 390))
                 .padding(18)
                 VStack {
-                    HStack { Spacer(); Action("Exit", icon: "xmark", action: close).keyboardShortcut(.cancelAction) }
+                    HStack {
+                        Spacer()
+                        IconAction("Close fullscreen player", icon: "xmark", diameter: 30, action: close)
+                            .keyboardShortcut(.cancelAction)
+                    }
                     Spacer()
                 }.padding(22)
             }

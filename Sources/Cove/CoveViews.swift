@@ -3,10 +3,10 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum NotchDesign {
-    static let panel = Color(red: 0.045, green: 0.045, blue: 0.055)
-    static let card = Color.white.opacity(0.065)
+    static let panel = Color(red: 0.047, green: 0.047, blue: 0.055)
+    static let card = Color(red: 0.102, green: 0.102, blue: 0.114).opacity(0.78)
     static let cardRadius: CGFloat = 15
-    static let inset: CGFloat = 16
+    static let inset: CGFloat = 14
     static let widgetSpacing: CGFloat = 8
     static let routeMotion = Animation.easeInOut(duration: 0.20)
     static let selection = Animation.spring(response: 0.27, dampingFraction: 0.86)
@@ -16,7 +16,7 @@ let ink = NotchDesign.panel
 let raised = Color.white.opacity(0.10)
 let line = Color.white.opacity(0.12)
 let paper = Color(red: 0.96, green: 0.96, blue: 0.97)
-let muted = Color(red: 0.69, green: 0.70, blue: 0.74)
+let muted = Color(red: 0.65, green: 0.65, blue: 0.68)
 let peach = Color(red: 1, green: 0.74, blue: 0.48)
 let accent = Color(red: 0.69, green: 0.80, blue: 1)
 
@@ -44,7 +44,7 @@ struct CoveRoot: View {
                                      compactHeight: layout.compactSize.height, expandedHeight: target.height)
             let destinationWidth = target.width - 2 * contentInset
             let contentHeight = max(1, target.height - layout.capHeight - NotchChrome.dockReserve - 11)
-            let canInteract = state.expanded && chrome.reveal > 0.44
+            let canInteract = state.expanded && chrome.contentReveal > 0.46
             let dock = chrome.dock(width: NotchDock.width(for: state.visibleTabs.count))
 
             ZStack(alignment: .top) {
@@ -58,9 +58,10 @@ struct CoveRoot: View {
                                 .transition(.opacity)
                         }
                         .frame(width: max(1, destinationWidth), height: contentHeight, alignment: .top)
+                        .offset(y: reduceMotion ? 0 : (1 - chrome.contentReveal) * -5)
                         .position(x: chrome.surface.midX, y: layout.capHeight + 4 + contentHeight / 2)
                         .animation(reduceMotion ? nil : NotchDesign.routeMotion, value: destinationID)
-                        .opacity(chrome.reveal)
+                        .opacity(chrome.contentReveal)
                         .allowsHitTesting(canInteract)
                         .accessibilityHidden(!canInteract)
                     }
@@ -113,9 +114,9 @@ struct CoveRoot: View {
                             LinearGradient(stops: [
                                 .init(color: .black, location: 0),
                                 .init(color: .black, location: blackDepth),
-                                .init(color: NotchDesign.panel.opacity(media ? 0.98 : 0.93),
-                                      location: min(0.95, blackDepth + 0.21)),
-                                .init(color: NotchDesign.panel.opacity(media ? 0.88 : 0.72), location: 1)
+                                .init(color: .black.opacity(0.96), location: min(1, blackDepth + 0.14)),
+                                .init(color: NotchDesign.panel.opacity(media ? 0.95 : 0.88), location: min(1, max(0.7, blackDepth + 0.14))),
+                                .init(color: NotchDesign.panel.opacity(media ? 0.84 : 0.66), location: 1)
                             ], startPoint: .top, endPoint: .bottom)
                         }
                     }
@@ -300,11 +301,11 @@ struct NotchDock: View {
             if #available(macOS 26, *), !reduceTransparency, !state.classicAppearance {
                 buttons
                     .background(.black.opacity(0.26), in: Capsule())
-                    .glassEffect(.regular.tint(.black.opacity(0.38)), in: .capsule)
+                    .glassEffect(.regular.tint(.black.opacity(0.52)), in: .capsule)
             } else {
                 buttons
                     .background(.black.opacity(reduceTransparency || state.classicAppearance ? 0.96 : 0.76), in: Capsule())
-                    .overlay { Capsule().strokeBorder(.white.opacity(0.14)).allowsHitTesting(false) }
+                    .overlay { Capsule().strokeBorder(.white.opacity(0.08)).allowsHitTesting(false) }
             }
         }
         .animation(reduceMotion ? nil : NotchDesign.selection, value: state.tab)
@@ -324,7 +325,7 @@ struct NotchDock: View {
                         .frame(width: 26, height: 23)
                         .background {
                             if selected {
-                                Capsule().fill(.white.opacity(0.18))
+                                Capsule().fill(.white.opacity(0.15))
                                     .matchedGeometryEffect(id: "selection", in: selection)
                             }
                         }
@@ -443,6 +444,10 @@ struct CoveSilhouette: Shape {
     let capHeight: CGFloat
     let notched: Bool
     var radius = 23.0
+    var animatableData: Double {
+        get { radius }
+        set { radius = newValue }
+    }
 
     func path(in rect: CGRect) -> Path {
         guard rect.width > 0, rect.height > 0 else { return Path() }
@@ -454,7 +459,7 @@ struct CoveSilhouette: Shape {
             return RoundedRectangle(cornerRadius: islandRadius, style: .continuous).path(in: rect)
         }
 
-        let shoulder = min(4 + opening * 8, rect.width / 6, rect.height / 4)
+        let shoulder = min(4 + opening * 4, rect.width / 6, rect.height / 4)
         let left = rect.minX + shoulder
         let right = rect.maxX - shoulder
         let radius = min(bottomRadius, (right - left) / 2, (rect.height - shoulder) / 2)
@@ -542,10 +547,12 @@ struct IconAction: View {
     let title: String
     let icon: String
     let action: () -> Void
+    var diameter: CGFloat
 
-    init(_ title: String, icon: String, action: @escaping () -> Void) {
+    init(_ title: String, icon: String, diameter: CGFloat = 26, action: @escaping () -> Void) {
         self.title = title
         self.icon = icon
+        self.diameter = diameter
         self.action = action
     }
 
@@ -553,8 +560,8 @@ struct IconAction: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 11, weight: .semibold))
-                .frame(width: 27, height: 27)
-                .background(raised, in: RoundedRectangle(cornerRadius: 7))
+                .frame(width: diameter, height: diameter)
+                .background(.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 7))
                 .contentShape(Rectangle())
         }
         .buttonStyle(NotchButtonStyle())

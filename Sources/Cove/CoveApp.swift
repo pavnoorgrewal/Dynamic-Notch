@@ -5,6 +5,15 @@ import QuartzCore
 import ServiceManagement
 
 final class CovePanel: NSPanel {
+    var dismissOnEscape: (() -> Bool)?
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53,
+           (firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
+           dismissOnEscape?() == true { return }
+        super.keyDown(with: event)
+    }
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
@@ -81,6 +90,12 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         panel.animationBehavior = .none
         panel.delegate = self
         panel.title = "Dynamic Notch"
+        panel.dismissOnEscape = { [weak self] in
+            guard let self, self.state.expanded, !self.menuTracking, NSApp.modalWindow == nil,
+                  self.panel?.attachedSheet == nil else { return false }
+            self.setExpanded(false, suppressUntilExit: true)
+            return true
+        }
         self.panel = panel
 
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -298,8 +313,8 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         let enabled = defaults.object(forKey: "Notch.hoverEnabled") as? Bool ?? true
         if let open = hover.update(overCap: enabled && onCap, overPanel: onCap || overPanel, expanded: state.expanded,
                                    now: ProcessInfo.processInfo.systemUptime,
-                                   openDelay: defaults.object(forKey: "Notch.hoverDelay") as? Double ?? 0.12,
-                                   closeDelay: defaults.object(forKey: "Notch.collapseDelay") as? Double ?? 0.18) {
+                                   openDelay: defaults.object(forKey: "Notch.hoverDelay") as? Double ?? 0.09,
+                                   closeDelay: defaults.object(forKey: "Notch.collapseDelay") as? Double ?? 0.14) {
             if open {
                 state.openCapDestination(preferMedia: defaults.object(forKey: "Notch.startOnMedia") as? Bool ?? true)
             }
