@@ -5,35 +5,57 @@ import XCTest
 @testable import Cove
 
 final class UpgradeTests: XCTestCase {
-    func testSpotifyCallbackRequiresMatchingStateAndSingleCode() throws {
-        let valid = try XCTUnwrap(URL(string: "dynamicnotch-spotify://callback?state=local&code=a%2Bb"))
-        XCTAssertEqual(try SpotifyAuthorization.code(from: valid, state: "local"), "a+b")
-        XCTAssertThrowsError(try SpotifyAuthorization.code(from: valid, state: "wrong"))
-        XCTAssertThrowsError(try SpotifyAuthorization.code(from: URL(string: "dynamicnotch-spotify://callback?state=local&code=x&code=y")!, state: "local"))
-        XCTAssertThrowsError(try SpotifyAuthorization.code(from: URL(string: "dynamicnotch-spotify://other?state=local&code=x")!, state: "local"))
-        XCTAssertEqual(String(data: SpotifyAuthorization.form([("code", "a+b & c")]), encoding: .utf8), "code=a%2Bb%20%26%20c")
+    func testSessionSelectionPrefersPlayingAndRetainsPausedSession() throws {
+        func session(_ state: String, source: MediaSource, time: TimeInterval, duration: String = "210") throws -> MediaStore.Session {
+            let output = [state, "Title", "Artist", "19", duration, "track", "", "Record"].joined(separator: "\u{1E}")
+            return try XCTUnwrap(MediaStore.Session(output: output, source: source,
+                                                     updatedAt: Date(timeIntervalSince1970: time)))
+        }
+        let music = try session("playing", source: .music, time: 1)
+        let newer = try session("playing", source: .spotify, time: 2)
+        let paused = try session("paused", source: .spotify, time: 3, duration: "0")
+        XCTAssertEqual(MediaStore.Session.preferred(in: [.music: music, .spotify: paused], current: .spotify), .music)
+        XCTAssertEqual(MediaStore.Session.preferred(in: [.music: music, .spotify: newer], current: .music), .spotify)
+        XCTAssertEqual(MediaStore.Session.preferred(in: [.spotify: paused], current: .spotify), .spotify)
+        XCTAssertNil(MediaStore.Session.preferred(in: [:], current: .spotify))
+        XCTAssertFalse(paused.canSeek)
+        XCTAssertEqual(music.track.album, "Record")
     }
 
-    func testSpotifyQueueDecodesTracksEpisodesAndDuplicates() throws {
-        let input = Data(#"""
-        {
-          "currently_playing": {"name":"Current","artists":[{"name":"Performer"}]},
-          "queue":[
-            {"name":"Track","album":{"images":[{"url":"https://i.scdn.co/image/example"}]}},
-            {"name":"Episode","show":{"publisher":"Publisher"}},
-            null,
-            {"name":"Track"}
-          ]
+    @MainActor
+    func testAutomaticDiscoveryRetainsPauseAndAdoptsNextPlayingSession() async throws {
+        let suite = "Notch.media.test." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("Spotify", forKey: "Media.source")
+        let fixture = PlaybackFixture()
+        let media = MediaStore(defaults: defaults, running: fixture.running,
+                               run: fixture.run, musicCover: { _ in nil }, polls: false)
+
+        func waitFor(_ matches: () -> Bool) async throws {
+            let deadline = Date.now.addingTimeInterval(2)
+            while !matches(), Date.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertTrue(matches())
         }
-        """#.utf8)
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let queue = try decoder.decode(SpotifyQueueResponse.self, from: input)
-        XCTAssertEqual(queue.currentlyPlaying?.artist, "Performer")
-        XCTAssertEqual(queue.queue.count, 4)
-        XCTAssertEqual(queue.queue[1]?.artist, "Publisher")
-        XCTAssertEqual(queue.queue[0]?.artwork?.host(), "i.scdn.co")
-        XCTAssertNil(queue.queue[2])
+
+        media.refresh()
+        try await waitFor { media.track?.title == "Music fixture" && media.source == .music }
+        XCTAssertNil(defaults.string(forKey: "Media.source"))
+        fixture.set(music: "paused", spotify: "paused")
+        media.refresh()
+        try await waitFor { media.track?.playing == false }
+        XCTAssertEqual(media.source, .music)
+        fixture.set(music: "paused", spotify: "playing")
+        media.refresh()
+        try await waitFor { media.track?.playing == true && media.source == .spotify }
+        fixture.set(music: "paused", spotify: nil)
+        media.refresh()
+        try await waitFor { media.source == .music }
+        fixture.set(music: nil, spotify: nil)
+        media.refresh()
+        XCTAssertNil(media.track)
+        XCTAssertFalse(media.live)
+        XCTAssertFalse(media.history.isEmpty)
     }
 
     @MainActor
@@ -202,5 +224,28 @@ private final class TestReminderBackend: ReminderBackend {
         let index = try XCTUnwrap(rows.firstIndex { $0.id == id })
         let entry = rows[index]
         rows[index] = ReminderEntry(id: entry.id, title: entry.title, list: entry.list, due: entry.due, completed: completed)
+    }
+}
+
+
+private final class PlaybackFixture {
+    private let lock = NSLock()
+    private var playback: [MediaSource: String] = [.music: "playing", .spotify: "paused"]
+
+    func set(music: String?, spotify: String?) {
+        lock.withLock {
+            playback[.music] = music
+            playback[.spotify] = spotify
+        }
+    }
+
+    func running(_ source: MediaSource) -> Bool {
+        lock.withLock { playback[source] != nil }
+    }
+
+    func run(_ script: String) -> (Int32, String) {
+        guard let source = MediaSource.allCases.first(where: { script.contains($0.bundleID) }), let state = lock.withLock({ playback[source] }) else { return (0, "STOPPED") }
+        let fields = [state, "\(source.rawValue) fixture", "", "12", "180", "fixture", "", ""]
+        return (0, fields.joined(separator: "\u{1E}"))
     }
 }

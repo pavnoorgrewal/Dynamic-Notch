@@ -94,6 +94,8 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
         NotificationCenter.default.addObserver(self, selector: #selector(updateDisplay),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(updateDisplay),
+                                                          name: NSWorkspace.didWakeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(menuBeganTracking),
                                                name: NSMenu.didBeginTrackingNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(menuEndedTracking),
@@ -200,8 +202,19 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         }
     }
 
+    private var wasPlaying = false
+
     private func updatePresentation() {
+        let playing = state.playbackIsLive
+        let shouldOpen = playing && !wasPlaying && defaults.bool(forKey: "Notch.mediaAutoOpen")
+        wasPlaying = playing
         state.refreshCompactActivity()
+        if shouldOpen, !state.expanded, state.advanced.options.enabled, !state.fileDragTargeted {
+            state.tab = .media
+            state.mediaSection = .player
+            openedFromMenu = true
+            setExpanded(true)
+        }
         guard let screen, let panel, state.advanced.options.enabled else { return }
         let layout = displayLayout(screen)
         let target = layout.frame(for: state.presentation, mediaSection: state.mediaSection)
@@ -262,6 +275,10 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         let overChild = panel.childWindows?.contains(where: { $0.isVisible && $0.frame.contains(point) }) ?? false
         if NSEvent.pressedMouseButtons == 0 { pointerHeldInside = false }
         if modal || overChild || pointerHeldInside { return }
+        if state.expanded, panel.isKeyWindow, let editor = panel.firstResponder as? NSTextView, editor.isEditable {
+            hover.reset(suppressUntilExit: false)
+            return
+        }
 
         let inWindow = containsPointer(point, in: panel.frame, layout: layout, hover: false)
         if inWindow && panel.ignoresMouseEvents {
@@ -438,6 +455,10 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
     func applicationWillTerminate(_ notification: Notification) {
         state.awake.stop()
+        stopResizing()
+        hoverTimer?.invalidate()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NotificationCenter.default.removeObserver(self)
         if let localClick { NSEvent.removeMonitor(localClick) }
         if let globalClick { NSEvent.removeMonitor(globalClick) }
     }

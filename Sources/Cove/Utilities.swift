@@ -269,11 +269,14 @@ struct QuickNotes: View {
                 }
             }.frame(width: 155).padding(8).coveCard()
             VStack(spacing: 5) {
-                if let selected, let index = store.notes.firstIndex(where: { $0.id == selected }) {
-                    HStack {
-                        Text(store.notes[index].title).font(.caption).lineLimit(1)
-                        Spacer()
-                        IconAction(store.notes[index].pinned ? "Unpin note" : "Pin note", icon: "pin") {
+                HStack(spacing: 6) {
+                    Text(store.notes.first { $0.id == selected }?.title ?? "Scratchpad")
+                        .font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    Spacer()
+                    Label("Autosaved", systemImage: "checkmark")
+                        .font(.caption2).foregroundStyle(muted)
+                    if let selected, let note = store.notes.first(where: { $0.id == selected }) {
+                        IconAction(note.pinned ? "Unpin note" : "Pin note", icon: note.pinned ? "pin.fill" : "pin") {
                             if let current = store.notes.firstIndex(where: { $0.id == selected }) {
                                 store.notes[current].pinned.toggle()
                             }

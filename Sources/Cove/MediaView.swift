@@ -20,13 +20,14 @@ enum MediaSection: Equatable {
 struct MediaView: View {
     @ObservedObject var media: MediaStore
     @ObservedObject var queue: LocalPlaybackQueue
-    let spotifyQueue: SpotifyQueue
     @ObservedObject var preferences: AdvancedPreferences
     @Binding var section: MediaSection
     var immersive: () -> Void = {}
-    @State private var localPlayer = false
-    @State private var queueTab = QueueTab.local
-    private enum QueueTab: String, CaseIterable { case local = "Local", source = "Music app" }
+    @AppStorage("Notch.mediaArtwork") private var showsArtwork = true
+    @AppStorage("Notch.mediaIndicator") private var showsIndicator = true
+    private var localPlayer: Bool {
+        queue.playing || !media.live && (queue.current != nil || !queue.order.upcoming.isEmpty)
+    }
     @State private var seekDraft: Double?
     @State private var confirmClear = false
     @State private var outputs: [OutputDevice] = []
@@ -62,9 +63,6 @@ struct MediaView: View {
                 refreshOutputs()
             }
         }
-        .onAppear {
-            if queue.playing { localPlayer = true }
-        }
         .onChange(of: preferences.options) { _, options in
             if (!options.showQueue && section == .queue) || (!options.showLyrics && section == .lyrics) {
                 section = .player
@@ -82,24 +80,7 @@ struct MediaView: View {
     }
 
     private var playbackQueue: some View {
-        VStack(spacing: 6) {
-            HStack {
-                Text("Playing Next").font(.system(size: 12, weight: .semibold))
-                Spacer()
-                PanelSegments(title: "Queue source", options: QueueTab.allCases,
-                              selection: $queueTab, label: \.rawValue)
-            }
-            if queueTab == .local { LocalQueuePanel(queue: queue) }
-            else if media.source == .spotify { SpotifyQueuePanel(store: spotifyQueue, openPlayer: media.openPlayer) }
-            else {
-                VStack(spacing: 6) {
-                    EmptyNotice(icon: "music.note.list", title: media.source.rawValue,
-                                detail: "Use \(media.source.rawValue) to view and reorder its playback queue.")
-                    Action("Open \(media.source.rawValue)", icon: "arrow.up.right", action: media.openPlayer)
-                        .disabled(media.source.applicationURL == nil)
-                }.padding(8).coveCard()
-            }
-        }
+        LocalQueuePanel(queue: queue)
     }
 
     private var lyrics: some View {
@@ -168,7 +149,7 @@ struct MediaView: View {
                 }
             }
             if media.history.isEmpty {
-                EmptyNotice(icon: "music.note", title: "No recent tracks", detail: "Tracks appear here after you connect a player.")
+                EmptyNotice(icon: "music.note", title: "No recent tracks", detail: "Play a track in a supported desktop player.")
             } else {
                 ScrollView {
                     VStack(spacing: 4) {
@@ -200,37 +181,10 @@ struct MediaView: View {
         .coveCard()
     }
 
-    private var sourceMenu: some View {
-        Menu {
-            ForEach(MediaSource.allCases) { source in
-                Button {
-                    localPlayer = false
-                    media.source = source
-                } label: {
-                    if !localPlayer && media.source == source { Label(source.rawValue, systemImage: "checkmark") }
-                    else { Text(source.rawValue) }
-                }
-            }
-            Button {
-                localPlayer = true
-            } label: {
-                if localPlayer { Label("Local audio", systemImage: "checkmark") }
-                else { Text("Local audio") }
-            }
-        } label: {
-            Label(localPlayer ? "Local audio" : media.source.rawValue, systemImage: localPlayer ? "music.note.list" : "waveform")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(muted)
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .accessibilityLabel("Playback source")
-    }
-
     private var playerActions: some View {
         Menu {
             if !localPlayer {
-                if preferences.options.showLyrics && media.track != nil {
+                if preferences.options.showLyrics && media.allowsLyrics {
                     Button("Lyrics") { section = .lyrics; media.fetchLyrics() }
                 }
                 Button("Recent Tracks") { section = .recent }
@@ -243,9 +197,10 @@ struct MediaView: View {
                     }
                     Toggle("Favorite track", isOn: Binding(get: { options.favorite }, set: media.setMusicFavorite))
                 }
-            } else {
-                Button("Add Audio Files", action: queue.addFiles)
             }
+            Divider()
+            Button("Add Audio Files…", action: queue.addFiles)
+            if preferences.options.showQueue { Button("Local Audio Queue") { section = .queue } }
         } label: {
             Image(systemName: "ellipsis.circle").font(.system(size: 13, weight: .medium)).foregroundStyle(muted)
         }
@@ -262,52 +217,46 @@ struct MediaView: View {
         let artist = localPlayer ? local?.artist : external?.artist
         let playing = localPlayer ? queue.playing : media.live && external?.playing == true
         let artwork = localPlayer ? queue.artwork : media.artwork
-        return VStack(spacing: 4) {
-            HStack(spacing: 10) {
-                cover(artwork, playing: playing)
+        let duration = localPlayer ? queue.duration : media.canSeek ? external?.duration ?? 0 : 0
+        let tint = preferences.options.artworkTint && !localPlayer ? media.artworkAccent.map(Color.init(nsColor:)) ?? accent : accent
+        return VStack(spacing: 8) {
+            HStack(spacing: 12) {
+                if showsArtwork { cover(artwork) }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title ?? (localPlayer ? "Local audio" : "Now Playing"))
-                        .font(.system(size: 16, weight: .semibold)).lineLimit(1).truncationMode(.tail)
-                    Text(artist ?? emptyPlayerMessage)
-                        .font(.system(size: 11)).foregroundStyle(muted)
-                        .lineLimit(title == nil ? 2 : 1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if playing {
-                    PlaybackMark(playing: true, color: peach)
-                        .padding(.trailing, 2)
-                }
-            }
-            if title != nil {
-                TimelineView(.periodic(from: .now, by: 0.20)) { _ in
-                    let duration = localPlayer ? queue.duration : media.live ? external?.duration ?? 0 : 0
-                    if duration > 0 { scrubber(duration: duration) }
-                    else if !localPlayer && !media.live {
-                        Text(media.error ?? "Last played on \(media.source.rawValue)")
-                            .font(.system(size: 10)).foregroundStyle(muted).lineLimit(1)
-                            .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
+                    Text(title ?? "Now Playing")
+                        .font(.system(size: 17, weight: .semibold)).lineLimit(1)
+                    if let artist, !artist.isEmpty {
+                        Text(artist).font(.system(size: 12)).foregroundStyle(muted).lineLimit(1)
+                    } else if title == nil {
+                        Text(media.error ?? "Play something on your Mac.").font(.system(size: 11))
+                            .foregroundStyle(muted).lineLimit(2)
+                    }
+                    if !localPlayer, let album = external?.album, album != artist {
+                        Text(album).font(.system(size: 10)).foregroundStyle(muted).lineLimit(1)
                     }
                 }
-                .frame(minHeight: 21)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if showsIndicator, title != nil { PlaybackMark(playing: playing, color: tint) }
+                playerActions
+            }
+            if duration > 0 {
+                TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                    scrubber(duration: duration, color: tint)
+                }
             }
 
             HStack(spacing: 7) {
-                if preferences.options.showQueue {
+                if localPlayer, preferences.options.showQueue {
                     sideButton("Playing Next", "list.bullet", selected: section == .queue) {
-                        queueTab = localPlayer ? .local : .source
                         section = section == .queue ? .player : .queue
                     }
                 }
                 Spacer(minLength: 0)
-                if localPlayer {
-                    if local != nil || !queue.order.upcoming.isEmpty { transport(playing: playing) }
-                    else { Action("Add Audio", icon: "plus", action: queue.addFiles) }
-                } else if media.connected && media.playerRunning {
+                if title != nil || localPlayer {
                     transport(playing: playing)
-                } else if media.playerRunning {
-                    Action("Connect \(media.source.rawValue)", icon: "link", action: media.connect)
-                } else if media.source.applicationURL != nil {
-                    Action("Open \(media.source.rawValue)", icon: "arrow.up.right", action: media.openPlayer)
+                } else if media.error != nil {
+                    Button("Retry Automation", action: media.retryAutomation)
+                        .buttonStyle(.borderless).font(.system(size: 11))
                 }
                 Spacer(minLength: 0)
                 sideButton("Sound output", "speaker.wave.2", selected: section == .output) {
@@ -315,30 +264,17 @@ struct MediaView: View {
                     section = section == .output ? .player : .output
                 }
             }
-            HStack {
-                sourceMenu
-                Spacer()
-                playerActions
-            }
-            .frame(height: 18)
         }
-        .padding(.horizontal, 3)
-        .padding(.top, 2)
+        .padding(.horizontal, 2)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: title)
     }
 
-    private var emptyPlayerMessage: String {
-        if localPlayer { return "Add a file to start playing." }
-        if let error = media.error { return error }
-        if media.connected { return "Play something in \(media.source.rawValue) to get started." }
-        return media.source.applicationURL == nil ? "Install \(media.source.rawValue) to connect." : "Connect \(media.source.rawValue) to control playback."
-    }
-
-    private func scrubber(duration: Double) -> some View {
+    private func scrubber(duration: Double, color: Color) -> some View {
         let position = localPlayer ? queue.elapsed : media.elapsedPosition()
         let elapsed = min(duration, max(0, seekDraft ?? position))
         return HStack(spacing: 7) {
             Text(time(elapsed)).frame(minWidth: 29, alignment: .leading)
-            PlaybackScrubber(fraction: elapsed / duration, keyboardStep: 5 / duration) { fraction, finished in
+            PlaybackScrubber(fraction: elapsed / duration, keyboardStep: 5 / duration, color: color) { fraction, finished in
                 let value = fraction * duration
                 if finished { seek(value); seekDraft = nil }
                 else { seekDraft = value }
@@ -352,7 +288,7 @@ struct MediaView: View {
             }
             Text("−" + time(duration - elapsed)).frame(minWidth: 33, alignment: .trailing)
         }
-        .font(.system(size: 9, weight: .medium, design: .monospaced))
+        .font(.system(size: 10, weight: .medium, design: .monospaced))
         .foregroundStyle(muted)
     }
 
@@ -360,10 +296,10 @@ struct MediaView: View {
         if localPlayer { queue.seek(seconds) } else { media.seek(to: seconds) }
     }
 
-    @ViewBuilder private func cover(_ image: NSImage?, playing: Bool) -> some View {
-        let art = NotchArtwork(image: image, size: 47, radius: 11)
+    @ViewBuilder private func cover(_ image: NSImage?) -> some View {
+        let art = NotchArtwork(image: image, size: 64, radius: 13)
             .overlay {
-                RoundedRectangle(cornerRadius: 11)
+                RoundedRectangle(cornerRadius: 13)
                     .strokeBorder(preferences.options.artworkTint && !reduceTransparency ? peach.opacity(0.20) : .clear)
                     .allowsHitTesting(false)
             }
@@ -373,11 +309,11 @@ struct MediaView: View {
         else {
             Button(action: media.openPlayer) { art }
                 .buttonStyle(.plain)
-                .disabled(media.source.applicationURL == nil)
+                .disabled(!media.live || media.source.applicationURL == nil)
                 .help("Open \(media.source.rawValue)")
                 .accessibilityLabel("Open \(media.source.rawValue) from artwork")
                 .simultaneousGesture(DragGesture(minimumDistance: 32).onEnded { drag in
-                    guard media.connected, playing || media.live,
+                    guard media.live,
                           abs(drag.translation.width) > abs(drag.translation.height) * 1.5 else { return }
                     media.send(drag.translation.width < 0 ? .next : .previous)
                 })
@@ -403,7 +339,8 @@ struct MediaView: View {
             Image(systemName: icon)
                 .font(.system(size: primary ? 22 : 16, weight: .semibold))
                 .foregroundStyle(primary ? .white : paper.opacity(0.84))
-                .frame(width: 40, height: 31)
+                .frame(width: primary ? 43 : 37, height: 32)
+                .background(.white.opacity(primary ? 0.11 : 0), in: Capsule())
                 .contentShape(Rectangle())
         }
         .buttonStyle(NotchButtonStyle(radius: 14))
@@ -495,6 +432,7 @@ struct MediaView: View {
 private struct PlaybackScrubber: View {
     let fraction: Double
     let keyboardStep: Double
+    let color: Color
     let change: (Double, Bool) -> Void
     @State private var interacting = false
 
@@ -503,10 +441,10 @@ private struct PlaybackScrubber: View {
             let width = geometry.size.width
             ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.16)).frame(height: 4)
-                Capsule().fill(paper.opacity(0.88))
+                Capsule().fill(color.opacity(0.9))
                     .frame(width: max(0, width * fraction), height: 4)
                 if interacting {
-                    Circle().fill(paper).frame(width: 8, height: 8)
+                    Circle().fill(color).frame(width: 8, height: 8)
                         .offset(x: min(max(0, width - 8), max(0, width * fraction - 4)))
                 }
             }
@@ -553,7 +491,7 @@ struct NotchArtwork: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: radius)
-                .fill(LinearGradient(colors: [peach.opacity(0.25), Color(red: 0.15, green: 0.10, blue: 0.19)],
+                .fill(LinearGradient(colors: [raised, Color(white: 0.10)],
                                      startPoint: .topLeading, endPoint: .bottomTrailing))
             if let displayed = current {
                 Image(nsImage: displayed)
@@ -563,7 +501,7 @@ struct NotchArtwork: View {
                     .transition(.opacity)
             } else {
                 Image(systemName: "music.note")
-                    .font(.system(size: size * 0.43, weight: .medium)).foregroundStyle(peach)
+                    .font(.system(size: size * 0.43, weight: .medium)).foregroundStyle(muted)
                     .transition(.opacity)
             }
         }
@@ -590,7 +528,7 @@ struct PlaybackMark: View {
                 ForEach(0..<5) { index in
                     let weight = 1 - Double(abs(index - 2)) * 0.19
                     let phase = playing && !reduceMotion ? context.date.timeIntervalSinceReferenceDate * 6 : 0
-                    let pulse = (1 + sin(phase + Double(index) * 1.12)) / 2
+                    let pulse = playing ? (1 + sin(phase + Double(index) * 1.12)) / 2 : 0
                     Capsule().fill(color.opacity(playing ? 0.94 : 0.45))
                         .frame(width: 2, height: 4 + weight * (3 + pulse * 8))
                 }

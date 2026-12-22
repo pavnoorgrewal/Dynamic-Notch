@@ -6,7 +6,7 @@ enum DashboardWidget: String, Codable, CaseIterable, Identifiable {
     var id: Self { self }
     var title: String {
         switch self {
-        case .media: "Music"
+        case .media: "Now Playing"
         case .agenda: "Calendar"
         case .weather: "Weather"
         case .notes: "Notes"
@@ -128,11 +128,11 @@ struct DashboardIcon: View {
     let tile: DashboardLayout.Tile
     var unit: CGFloat = 74
     var highlighted = false
-    private var tileSide: CGFloat { min(56, unit * 0.77) }
-    private var tileRadius: CGFloat { tileSide * 0.28 }
+    private var tileSide: CGFloat { min(47, unit * 0.73) }
+    private var tileRadius: CGFloat { tileSide * 0.26 }
 
     var body: some View {
-        VStack(spacing: 7) {
+        VStack(spacing: 5) {
             Group {
                 if tile.widget == .agenda {
                     Text(Date.now, format: .dateTime.day())
@@ -147,8 +147,8 @@ struct DashboardIcon: View {
             .frame(width: tile.wide ? tileSide + unit : tileSide, height: tileSide)
             .background {
                 RoundedRectangle(cornerRadius: tileRadius)
-                    .fill(LinearGradient(colors: [tile.widget.tint.opacity(highlighted ? 0.24 : 0.13),
-                                                  .white.opacity(highlighted ? 0.13 : 0.075)],
+                    .fill(LinearGradient(colors: [tile.widget.tint.opacity(highlighted ? 0.29 : 0.20),
+                                                  .white.opacity(highlighted ? 0.10 : 0.055)],
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
             }
             .overlay {
@@ -215,7 +215,13 @@ struct DashboardView: View {
                 .id(state.dashboardPage)
                 .transition(.opacity)
             }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: state.dashboardPage)
+            .animation(reduceMotion ? nil : NotchDesign.routeMotion, value: state.dashboardPage)
+            .simultaneousGesture(DragGesture(minimumDistance: 36).onEnded { gesture in
+                let move = gesture.translation
+                guard abs(move.width) > 1.7 * abs(move.height) else { return }
+                state.dashboardPage = min(DashboardLayout.pageCount - 1,
+                                          max(0, state.dashboardPage + (move.width < 0 ? 1 : -1)))
+            })
             HStack(spacing: 3) {
                 ForEach(0..<DashboardLayout.pageCount, id: \.self) { page in
                     Button { state.dashboardPage = page } label: {
@@ -245,11 +251,14 @@ struct DashboardEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Edit Dashboard").font(.title2.bold())
+                Text("Widgets").font(.title3.weight(.semibold))
                 Spacer()
                 Picker("Page", selection: $page) {
                     ForEach(0..<DashboardLayout.pageCount, id: \.self) { Text("Page \($0 + 1)").tag($0) }
-                }.pickerStyle(.segmented).frame(width: 230)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 202)
             }
             ScrollView {
                 VStack {
@@ -282,9 +291,9 @@ struct DashboardEditor: View {
                         .dropDestination(for: String.self) { values, _ in place(values.first) }
                 }.padding(8)
             }
-            .frame(height: 180)
+            .frame(height: 193)
             .foregroundStyle(paper)
-            .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 16))
+            .background(ink, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             HStack {
                 TextField("Search widgets", text: $query)
                 Picker("Category", selection: $category) {
@@ -299,7 +308,11 @@ struct DashboardEditor: View {
                     }) { widget in
                         Button { _ = place(widget.rawValue) } label: {
                             Label(widget.title, systemImage: widget.icon).frame(maxWidth: .infinity, alignment: .leading)
-                        }.draggable(widget.rawValue)
+                        }
+                        .buttonStyle(.borderless)
+                        .padding(6)
+                        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 7))
+                        .draggable(widget.rawValue)
                     }
                 }
             }
@@ -314,7 +327,9 @@ struct DashboardEditor: View {
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
                 Button("Done") { save(draft) }.keyboardShortcut(.defaultAction)
             }
-        }.padding(20).frame(width: 595, height: 447)
+        }
+        .padding(18)
+        .frame(width: 552, height: 427)
     }
 
     private func place(_ value: String?, before: DashboardWidget? = nil) -> Bool {

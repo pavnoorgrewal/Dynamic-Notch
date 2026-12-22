@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Quartz
+import QuickLookThumbnailing
 import UniformTypeIdentifiers
 
 struct ShelfView: View {
@@ -57,11 +58,10 @@ struct ShelfView: View {
             }
         }
         .padding(10)
-        .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 13))
+        .background(NotchDesign.card, in: RoundedRectangle(cornerRadius: NotchDesign.cardRadius))
         .overlay {
-            RoundedRectangle(cornerRadius: 13)
-                .fill(accent.opacity(targeted ? 0.055 : 0))
-                .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(targeted ? accent.opacity(0.70) : .white.opacity(0.09)) }
+            RoundedRectangle(cornerRadius: NotchDesign.cardRadius)
+                .strokeBorder(accent.opacity(targeted ? 0.60 : 0.13), style: StrokeStyle(dash: targeted ? [] : [4, 4]))
                 .allowsHitTesting(false)
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: targeted)
@@ -99,7 +99,15 @@ private struct ShelfFileRow: View {
         .task(id: file.id) {
             let url = file.url
             resolvedURL = url
-            thumbnail = url.isFileURL ? NSWorkspace.shared.icon(forFile: url.path) : nil
+            guard url.isFileURL else { return }
+            thumbnail = NSWorkspace.shared.icon(forFile: url.path)
+            let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: 44, height: 44),
+                                                       scale: NSScreen.main?.backingScaleFactor ?? 2,
+                                                       representationTypes: .thumbnail)
+            if let preview = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request),
+               !Task.isCancelled {
+                thumbnail = preview.nsImage
+            }
         }
         .onDrag { NSItemProvider(object: url as NSURL) }
         .contextMenu {
@@ -224,7 +232,7 @@ struct AgendaView: View {
     private var selectedDay: some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(agenda.date, format: .dateTime.weekday(.wide).month(.abbreviated).day())
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .lineLimit(1)
             if agenda.connected {
                 events

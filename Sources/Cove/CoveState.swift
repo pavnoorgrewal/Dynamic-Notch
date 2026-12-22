@@ -76,7 +76,7 @@ final class CoveState: ObservableObject {
         let activity = CompactActivity.resolve(dragging: fileDragTargeted,
             battery: enabled("Notch.batteryGlance") && batteryGlance != nil,
             focus: focusGlance && timerRunning, completed: focusGlance && showsFocusCompletion,
-            playing: enabled("Notch.playbackGlance") && playbackIsLive,
+            playing: enabled("Notch.playbackGlance") && (playbackIsLive || !enabled("Notch.hidePaused") && (media.live || localQueue.current != nil)),
             namedTimer: focusGlance && timerBoard.nextDeadline != nil,
             meeting: advanced.options.showMeetings && nextMeeting != nil,
             idleDecoration: defaults.bool(forKey: "Notch.idleMark") || idleArt != nil)
@@ -119,7 +119,6 @@ final class CoveState: ObservableObject {
     let awake: StayAwake
     let reminders: RemindersStore
     let localQueue: LocalPlaybackQueue
-    let spotifyQueue: SpotifyQueue
     let advanced: AdvancedPreferences
 
     func openWidget(_ widget: DashboardWidget?) {
@@ -153,7 +152,19 @@ final class CoveState: ObservableObject {
         }
     }
 
-    var visibleTabs: [CoveTab] { tabOrder.filter { $0 != .workspace || workspaceEnabled } }
+    @Published var compactDock: Bool {
+        didSet { defaults.set(compactDock, forKey: "Notch.compactDock") }
+    }
+
+    var visibleTabs: [CoveTab] {
+        tabOrder.filter { tab in
+            switch tab {
+            case .workspace: workspaceEnabled
+            case .agenda, .system: !compactDock
+            default: true
+            }
+        }
+    }
     @Published private(set) var files: [ShelfFile] { didSet { save(files, "Cove.files") } }
     @Published private(set) var shelfMessage: String?
     @Published private(set) var shelfReceipt: String?
@@ -202,7 +213,6 @@ final class CoveState: ObservableObject {
         awake = StayAwake()
         reminders = RemindersStore(backend: EventKitReminders())
         localQueue = LocalPlaybackQueue(defaults: defaults)
-        spotifyQueue = SpotifyQueue(defaults: defaults)
         advanced = AdvancedPreferences(defaults: defaults)
         self.media = media ?? MediaStore(defaults: defaults)
         dashboard = DashboardLayout.load(defaults.data(forKey: "Notch.dashboard.v2"))
@@ -211,6 +221,7 @@ final class CoveState: ObservableObject {
         workspaceEnabled = defaults.bool(forKey: "Notch.workspaceEnabled")
         classicAppearance = defaults.bool(forKey: "Notch.classicAppearance")
         let storedOrder = (defaults.stringArray(forKey: "Notch.tabOrder") ?? []).compactMap(CoveTab.init(rawValue:))
+        compactDock = defaults.object(forKey: "Notch.compactDock") as? Bool ?? storedOrder.isEmpty
         var found = Set<CoveTab>()
         tabOrder = (storedOrder + CoveTab.allCases).filter { found.insert($0).inserted }
         idleArt = defaults.data(forKey: "Notch.idleArt").flatMap { try? JSONDecoder().decode(ShelfFile.self, from: $0) }

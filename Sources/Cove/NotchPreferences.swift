@@ -51,84 +51,143 @@ struct NotchSettings: View {
     @AppStorage("Notch.focusGlance") private var focusGlance = true
     @AppStorage("Notch.playbackGlance") private var playbackGlance = true
 
+    @AppStorage("Notch.mediaEnabled") private var nowPlaying = true
+    @AppStorage("Notch.mediaArtwork") private var mediaArtwork = true
+    @AppStorage("Notch.mediaIndicator") private var mediaIndicator = true
+    @AppStorage("Notch.hidePaused") private var hidePaused = true
+    @AppStorage("Notch.mediaAutoOpen") private var mediaAutoOpen = false
+
+    enum Page: String, CaseIterable, Identifiable {
+        case general = "General", appearance = "Appearance", behavior = "Behavior", widgets = "Widgets"
+        case media = "Media", activities = "Live Activities", clipboard = "Clipboard"
+        case displays = "Displays", permissions = "Permissions", advanced = "Advanced"
+
+        var id: Self { self }
+        var icon: String {
+            switch self {
+            case .general: "gearshape"
+            case .appearance: "circle.lefthalf.filled"
+            case .behavior: "cursorarrow.click"
+            case .widgets: "square.grid.2x2"
+            case .media: "play.circle"
+            case .activities: "bolt.circle"
+            case .clipboard: "clipboard"
+            case .displays: "display"
+            case .permissions: "hand.raised"
+            case .advanced: "slider.horizontal.3"
+            }
+        }
+    }
+
+    @State var page: Page = .general
+
     var body: some View {
-        TabView {
-            Form {
-                Section("Startup") {
-                    Button("Change Launch at Login", action: toggleLogin)
-                    Toggle("Enable notch panel", isOn: $settings.options.enabled)
-                    Toggle("Show menu bar icon", isOn: $settings.options.menuBarIcon)
-                    Toggle("Open playing music on hover", isOn: $startOnMedia)
-                    Toggle("Include Workspace in the dock", isOn: $state.workspaceEnabled)
-                }
-                Section("Dashboard") {
-                    Button("Edit dashboard…", action: editDashboard)
-                    Button("Reset dock order", action: state.resetTabOrder)
+        HSplitView {
+            List(Page.allCases, selection: $page) { entry in
+                Label(entry.rawValue, systemImage: entry.icon)
+                    .padding(.vertical, 3)
+                    .tag(entry)
+            }
+            .listStyle(.sidebar)
+            .frame(minWidth: 155, idealWidth: 174, maxWidth: 200)
+
+            VStack(alignment: .leading, spacing: 0) {
+                Text(page.rawValue).font(.title2.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, 21).padding(.vertical, 15)
+                Divider()
+                if page == .advanced {
+                    AdvancedSettingsView(settings: settings, diagnostics: diagnostics)
+                } else {
+                    Form { contents }.formStyle(.grouped)
                 }
             }
-            .tabItem { Label("General", systemImage: "gearshape") }
-            Form {
-                Section("Interaction") {
-                    Toggle("Expand on hover", isOn: $hover)
-                    Toggle("Expand on click", isOn: $settings.options.openOnClick)
-                    delay("Hover delay", seconds: $hoverDelay).disabled(!hover)
-                    delay("Collapse delay", seconds: $collapseDelay)
-                    Toggle("Pin panel open", isOn: $pin)
-                    Toggle("Dismiss on outside click", isOn: $dismissOutside).disabled(pin)
-                }
-                Section("Appearance") {
-                    Toggle("Use classic black", isOn: $state.classicAppearance)
-                    Toggle("Show idle mark", isOn: $idleMark)
-                    Slider(value: $settings.options.radius, in: 18...32) { Text("Expanded corner radius") }
-                    Button("Choose idle artwork…", action: state.selectIdleArt)
-                    if state.idleArt != nil { Button("Clear idle artwork", action: state.clearIdleArt) }
-                }
+            .frame(minWidth: 385, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .frame(width: 640, height: 450)
+    }
+
+    @ViewBuilder private var contents: some View {
+        switch page {
+        case .general:
+            Section("Startup") {
+                Button("Change Launch at Login", action: toggleLogin)
+                Toggle("Enable notch panel", isOn: $settings.options.enabled)
+                Toggle("Show menu bar icon", isOn: $settings.options.menuBarIcon)
             }
-            .tabItem { Label("Notch", systemImage: "capsule.portrait") }
-            Form {
-                Picker("Display", selection: $display) {
-                    Text("Automatic").tag(String?.none)
-                    ForEach(displays, id: \.0) { entry in
-                        Text(entry.1).tag(Optional(entry.0))
-                    }
-                }
-                DisplayProfileSettings(settings: settings, displays: displays)
+        case .appearance:
+            Section("Surface") {
+                Toggle("Use classic black", isOn: $state.classicAppearance)
+                Slider(value: $settings.options.radius, in: 18...32) { Text("Expanded corner radius") }
+                Toggle("Show idle mark", isOn: $idleMark)
+                Button("Choose idle artwork…", action: state.selectIdleArt)
+                if state.idleArt != nil { Button("Clear idle artwork", action: state.clearIdleArt) }
             }
-            .onChange(of: display) { _, _ in updateDisplay() }
-            .tabItem { Label("Displays", systemImage: "display") }
-            Form {
-                Section("Compact activities") {
-                    Toggle("Charging and battery", isOn: $batteryGlance)
-                    Toggle("Focus timer", isOn: $focusGlance)
-                    Toggle("Playback waveform", isOn: $playbackGlance)
-                    Toggle("Upcoming meetings", isOn: $settings.options.showMeetings)
-                    Slider(value: $settings.options.activityDuration, in: 3...30, step: 1) {
-                        Text("Battery notice  \(Int(settings.options.activityDuration)) s")
-                    }
-                    Button("Toggle system timer and battery alerts", action: state.toggleAlerts)
-                }
-                Section("Privacy") {
-                    ClipboardSettings(store: state.workspace)
-                    Text("Calendar, Reminders, camera, microphone and Music or Spotify Automation access are requested when you use those features.")
-                        .foregroundStyle(.secondary)
-                }
+        case .behavior:
+            Section("Opening and dismissal") {
+                Toggle("Expand on hover", isOn: $hover)
+                Toggle("Expand on click", isOn: $settings.options.openOnClick)
+                delay("Hover delay", seconds: $hoverDelay).disabled(!hover)
+                delay("Collapse delay", seconds: $collapseDelay)
+                Toggle("Pin panel open", isOn: $pin)
+                Toggle("Dismiss on outside click", isOn: $dismissOutside).disabled(pin)
             }
-            .tabItem { Label("Activity & Privacy", systemImage: "hand.raised") }
-            Form {
-                Picker("Preferred music app", selection: $media.source) {
-                    ForEach(MediaSource.allCases) { Text($0.rawValue).tag($0) }
-                }
-                Toggle("Show Playing Next", isOn: $settings.options.showQueue)
-                Toggle("Show Lyrics", isOn: $settings.options.showLyrics)
+        case .widgets:
+            Section("Dashboard and dock") {
+                Button("Edit dashboard…", action: editDashboard)
+                Toggle("Use compact dock", isOn: $state.compactDock)
+                Toggle("Include Workspace in the dock", isOn: $state.workspaceEnabled)
+                Button("Reset dock order", action: state.resetTabOrder)
+            }
+        case .media:
+            Section("Now Playing") {
+                Toggle("Detect desktop playback", isOn: $nowPlaying)
+                Toggle("Show compact activity", isOn: $playbackGlance)
+                Toggle("Show artwork", isOn: $mediaArtwork)
+                Toggle("Show playback indicator", isOn: $mediaIndicator)
+                Toggle("Hide compact activity when paused", isOn: $hidePaused)
+                Toggle("Open player when hovering over playback", isOn: $startOnMedia)
+                Toggle("Expand when playback starts", isOn: $mediaAutoOpen)
+                delay("Collapse delay", seconds: $collapseDelay)
+            }
+            Section("Player controls") {
+                Toggle("Show local audio queue", isOn: $settings.options.showQueue)
+                Toggle("Show lyrics when available", isOn: $settings.options.showLyrics)
                 Toggle("Use artwork tint", isOn: $settings.options.artworkTint)
             }
-            .tabItem { Label("Media", systemImage: "music.note") }
-            AdvancedSettingsView(settings: settings, diagnostics: diagnostics)
-                .tabItem { Label("Advanced", systemImage: "slider.horizontal.3") }
+        case .activities:
+            Section("Compact activities") {
+                Toggle("Charging and battery", isOn: $batteryGlance)
+                Toggle("Focus timer", isOn: $focusGlance)
+                Toggle("Upcoming meetings", isOn: $settings.options.showMeetings)
+                Slider(value: $settings.options.activityDuration, in: 3...30, step: 1) {
+                    Text("Battery notice  \(Int(settings.options.activityDuration)) s")
+                }
+                Button("Toggle system timer and battery alerts", action: state.toggleAlerts)
+            }
+        case .clipboard:
+            ClipboardSettings(store: state.workspace)
+        case .displays:
+            Picker("Display", selection: $display) {
+                Text("Automatic").tag(String?.none)
+                ForEach(displays, id: \.0) { entry in Text(entry.1).tag(Optional(entry.0)) }
+            }
+            .onChange(of: display) { _, _ in updateDisplay() }
+            DisplayProfileSettings(settings: settings, displays: displays)
+        case .permissions:
+            Section("Automation") {
+                Text("Music, Spotify and VLC can report playback with macOS Automation access.")
+                    .foregroundStyle(.secondary)
+                Button("Retry Automation", action: media.retryAutomation).disabled(!nowPlaying)
+                Link("Open Automation Settings", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")!)
+            }
+            Section("Widget permissions") {
+                Text("Calendar, Reminders and camera request permission when you connect or start their widgets.")
+                    .foregroundStyle(.secondary)
+            }
+        case .advanced:
+            EmptyView()
         }
-        .formStyle(.grouped)
-        .frame(width: 555, height: 425)
-        .padding(12)
     }
 
     private func delay(_ label: String, seconds: Binding<Double>) -> some View {

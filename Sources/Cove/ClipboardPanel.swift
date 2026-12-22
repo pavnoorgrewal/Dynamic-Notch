@@ -103,9 +103,9 @@ struct ClipboardPanel: View {
             } else {
                 GeometryReader { geometry in
                     ScrollView(.horizontal) {
-                        LazyHStack(spacing: 7) {
+                        LazyHStack(spacing: 9) {
                             ForEach(entries) { entry in
-                                card(entry, height: min(162, max(95, geometry.size.height - 4)))
+                                card(entry, height: min(142, max(86, geometry.size.height - 4)))
                             }
                         }
                         .padding(.vertical, 2)
@@ -173,9 +173,18 @@ struct ClipboardPanel: View {
                     Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: max(20, height - 66))
                         .accessibilityLabel(entry.text)
                 } else if entry.category == .color, let rgb = ClipKind.colorComponents(entry.text.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                    RoundedRectangle(cornerRadius: 8).fill(Color(red: rgb[0], green: rgb[1], blue: rgb[2]))
-                        .frame(height: 32).accessibilityHidden(true)
-                    Text(entry.text).font(.system(.caption, design: .monospaced))
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8).fill(Color(red: rgb[0], green: rgb[1], blue: rgb[2]))
+                        Text(entry.text).font(.system(.caption, design: .monospaced).bold())
+                            .foregroundStyle(0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] > 0.58 ? .black : .white)
+                            .lineLimit(1)
+                    }
+                    .frame(height: 43)
+                } else if entry.category == .link, let host = URL(string: entry.text)?.host() {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Label(host, systemImage: "link").font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                        Text(entry.text).font(.system(size: 10)).foregroundStyle(muted).lineLimit(2)
+                    }
                 } else {
                     Text(entry.category == .file ? (URL(string: entry.text)?.lastPathComponent ?? entry.text) : entry.text)
                         .font(.system(size: 12, design: entry.category == .code ? .monospaced : .default))
@@ -196,7 +205,9 @@ struct ClipboardPanel: View {
             }
             .buttonStyle(NotchButtonStyle())
         }
-        .padding(8).frame(width: 148, height: height).coveCard()
+        .padding(9).frame(width: 146, height: height).coveCard()
+        .overlay { RoundedRectangle(cornerRadius: NotchDesign.cardRadius)
+            .strokeBorder(accent.opacity(copied == entry.id ? 0.55 : 0)).allowsHitTesting(false) }
         .contextMenu {
             Button("Edit tags…") { tags = (entry.tags ?? []).joined(separator: ", "); editing = entry.id }
             Button("Delete", role: .destructive) { store.remove(entry.id) }

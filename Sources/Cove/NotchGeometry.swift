@@ -47,11 +47,11 @@ struct DisplayLayout {
     }
 
     var idleSize: CGSize {
-        CGSize(width: notchWidth.map { $0 + 10 } ?? 106, height: notchWidth == nil ? 23 : max(24, topInset))
+        CGSize(width: notchWidth.map { $0 + 8 } ?? 106, height: notchWidth == nil ? 23 : max(24, topInset))
     }
 
     var compactSize: CGSize {
-        CGSize(width: notchWidth.map { $0 + 108 } ?? 202, height: notchWidth == nil ? 31 : idleSize.height + 5)
+        CGSize(width: notchWidth.map { $0 + 88 } ?? 202, height: notchWidth == nil ? 31 : idleSize.height + 3)
     }
 
     var capHeight: CGFloat { idleSize.height }
@@ -76,12 +76,20 @@ struct DisplayLayout {
             let content: CGSize
             switch tab {
             case .media:
-                content = CGSize(width: 396, height: mediaSection == .player ? 194 : 290)
-            case .clipboard: content = CGSize(width: 650, height: 263)
-            case .agenda: content = CGSize(width: 532, height: 271)
-            case .today where widget == nil: content = CGSize(width: 504, height: 270)
-            case .shelf: content = CGSize(width: 500, height: 248)
-            default: content = CGSize(width: 548, height: 270)
+                content = CGSize(width: 400, height: mediaSection == .player ? 183 : 296)
+            case .clipboard: content = CGSize(width: 628, height: 246)
+            case .agenda: content = CGSize(width: 490, height: 252)
+            case .today where widget == nil: content = CGSize(width: 470, height: 258)
+            case .shelf: content = CGSize(width: 448, height: 208)
+            case .today:
+                switch widget {
+                case .weather, .awake, .shortcuts: content = CGSize(width: 432, height: 226)
+                case .focus: content = CGSize(width: 550, height: 300)
+                case .camera: content = CGSize(width: 475, height: 295)
+                case .notes, .reminders, .agents: content = CGSize(width: 504, height: 271)
+                default: content = CGSize(width: 520, height: 266)
+                }
+            default: content = CGSize(width: 524, height: 262)
             }
             size = CGSize(width: content.width * profile.widthScale,
                           height: idleSize.height + content.height * profile.heightScale)
@@ -93,7 +101,7 @@ struct DisplayLayout {
 }
 
 struct NotchChrome {
-    static let dockHeight: CGFloat = 30
+    static let dockHeight: CGFloat = 29
     static let dockGap: CGFloat = 7
     static let dockBottom: CGFloat = 3
     static let dockReserve = dockHeight + dockGap + dockBottom
@@ -104,7 +112,7 @@ struct NotchChrome {
 
     var reveal: CGFloat {
         // A normal expanded panel keeps the same reveal across destination changes.
-        let travel = max(1, min(138, (expandedHeight - compactHeight) * 0.82))
+        let travel = max(1, min(151, (expandedHeight - compactHeight) * 0.92))
         let progress = (bounds.height - compactHeight) / travel
         return Self.ease(progress)
     }
@@ -146,10 +154,10 @@ struct NotchFrameMotion {
         let start: CGFloat
         let end: CGFloat
         let velocity: CGFloat
+        let frequency: CGFloat
 
         func sample(seconds: TimeInterval) -> (position: CGFloat, velocity: CGFloat) {
             let displacement = start - end
-            let frequency: CGFloat = 24
             let elapsed = max(0, seconds)
             let slope = velocity + frequency * displacement
             let decay = exp(-frequency * elapsed)
@@ -166,8 +174,9 @@ struct NotchFrameMotion {
     init(from frame: CGRect, to target: CGRect, at now: TimeInterval, replacing previous: Self? = nil,
          speed: Double = 1) {
         let inherited = previous?.sample(at: now, speed: speed)
-        width = Axis(start: frame.width, end: target.width, velocity: inherited?.velocity.width ?? 0)
-        height = Axis(start: frame.height, end: target.height, velocity: inherited?.velocity.height ?? 0)
+        let frequency: CGFloat = target.height < frame.height ? 31 : 26
+        width = Axis(start: frame.width, end: target.width, velocity: inherited?.velocity.width ?? 0, frequency: frequency)
+        height = Axis(start: frame.height, end: target.height, velocity: inherited?.velocity.height ?? 0, frequency: frequency)
         self.target = target
         startedAt = now
     }

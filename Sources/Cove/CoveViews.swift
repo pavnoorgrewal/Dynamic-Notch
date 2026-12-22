@@ -2,13 +2,23 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-let ink = Color(red: 0.075, green: 0.064, blue: 0.051)
-let raised = Color(red: 1, green: 0.94, blue: 0.84).opacity(0.085)
-let line = Color(red: 1, green: 0.92, blue: 0.77).opacity(0.13)
-let paper = Color(red: 0.97, green: 0.95, blue: 0.91)
-let muted = Color(red: 0.76, green: 0.73, blue: 0.67)
-let peach = Color(red: 1, green: 0.76, blue: 0.57)
-let accent = Color(red: 0.89, green: 0.83, blue: 0.69)
+enum NotchDesign {
+    static let panel = Color(red: 0.045, green: 0.045, blue: 0.055)
+    static let card = Color.white.opacity(0.065)
+    static let cardRadius: CGFloat = 15
+    static let inset: CGFloat = 16
+    static let widgetSpacing: CGFloat = 8
+    static let routeMotion = Animation.easeInOut(duration: 0.20)
+    static let selection = Animation.spring(response: 0.27, dampingFraction: 0.86)
+}
+
+let ink = NotchDesign.panel
+let raised = Color.white.opacity(0.10)
+let line = Color.white.opacity(0.12)
+let paper = Color(red: 0.96, green: 0.96, blue: 0.97)
+let muted = Color(red: 0.69, green: 0.70, blue: 0.74)
+let peach = Color(red: 1, green: 0.74, blue: 0.48)
+let accent = Color(red: 0.69, green: 0.80, blue: 1)
 
 struct CoveRoot: View {
     @ObservedObject var state: CoveState
@@ -19,6 +29,8 @@ struct CoveRoot: View {
     let close: () -> Void
     var editDashboard: () -> Void = {}
     var immersive: () -> Void = {}
+    @AppStorage("Notch.mediaArtwork") private var showsArtwork = true
+    @AppStorage("Notch.mediaIndicator") private var showsIndicator = true
     @AppStorage("Notch.idleMark") private var idleMark = false
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -47,7 +59,7 @@ struct CoveRoot: View {
                         }
                         .frame(width: max(1, destinationWidth), height: contentHeight, alignment: .top)
                         .position(x: chrome.surface.midX, y: layout.capHeight + 4 + contentHeight / 2)
-                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.17), value: destinationID)
+                        .animation(reduceMotion ? nil : NotchDesign.routeMotion, value: destinationID)
                         .opacity(chrome.reveal)
                         .allowsHitTesting(canInteract)
                         .accessibilityHidden(!canInteract)
@@ -84,25 +96,30 @@ struct CoveRoot: View {
         return NotchChrome.ease((width - layout.idleSize.width) / max(1, (layout.compactSize.width - layout.idleSize.width) * 0.70))
     }
 
-    private var contentInset: CGFloat { layout.notchWidth == nil ? 14 : 17 }
+    private var contentInset: CGFloat { NotchDesign.inset + (layout.notchWidth == nil ? 0 : 2) }
 
     private func background(shape: CoveSilhouette, reveal: Double) -> some View {
         ZStack {
             if reduceTransparency || state.classicAppearance {
                 Color.black
             } else {
-                Color.black.opacity(1 - reveal)
-                NotchMaterial(silhouette: shape)
+                Color.black
+                if reveal > 0.001 {
+                    ZStack {
+                        NotchMaterial(silhouette: shape)
+                        GeometryReader { geometry in
+                            let blackDepth = min(1, layout.capHeight / max(1, geometry.size.height))
+                            let media = state.tab == .media
+                            LinearGradient(stops: [
+                                .init(color: .black, location: 0),
+                                .init(color: .black, location: blackDepth),
+                                .init(color: NotchDesign.panel.opacity(media ? 0.98 : 0.93),
+                                      location: min(0.95, blackDepth + 0.21)),
+                                .init(color: NotchDesign.panel.opacity(media ? 0.88 : 0.72), location: 1)
+                            ], startPoint: .top, endPoint: .bottom)
+                        }
+                    }
                     .opacity(reveal)
-                GeometryReader { geometry in
-                    let blackDepth = min(0.86, layout.capHeight / max(1, geometry.size.height))
-                    LinearGradient(stops: [
-                        .init(color: .black, location: 0),
-                        .init(color: .black, location: blackDepth),
-                        .init(color: .black.opacity(state.tab == .media ? 0.93 : 0.80), location: min(0.94, blackDepth + 0.22)),
-                        .init(color: Color(red: 0.04, green: 0.04, blue: 0.055)
-                            .opacity(state.tab == .media ? 0.62 : 0.49), location: 1)
-                    ], startPoint: .top, endPoint: .bottom)
                 }
             }
         }
@@ -165,8 +182,10 @@ struct CoveRoot: View {
     @ViewBuilder private var leadingActivity: some View {
         switch state.compactActivity {
         case .playback:
-            NotchArtwork(image: localPlayback.playing ? localPlayback.artwork : media.artwork, size: 24, radius: 6)
-                .accessibilityHidden(true)
+            if showsArtwork {
+                NotchArtwork(image: localPlayback.playing || !media.live ? localPlayback.artwork : media.artwork,
+                             size: 23, radius: 6).accessibilityHidden(true)
+            }
         case .fileDrop: activityIcon("tray.and.arrow.down.fill", color: accent)
         case .battery: activityIcon(state.batteryGlance?.externalPower == true ? "bolt.fill" : "battery.25percent",
                                    color: state.batteryGlance?.externalPower == true ? .green : peach)
@@ -184,7 +203,12 @@ struct CoveRoot: View {
 
     @ViewBuilder private var trailingActivity: some View {
         switch state.compactActivity {
-        case .playback: PlaybackMark(playing: true, color: peach)
+        case .playback:
+            if showsIndicator {
+                let tint = state.advanced.options.artworkTint && !localPlayback.playing
+                    ? media.artworkAccent.map(Color.init(nsColor:)) ?? accent : accent
+                PlaybackMark(playing: state.playbackIsLive, color: tint)
+            }
         case .fileDrop: activityIcon("arrow.down", color: accent)
         case .battery:
             if let battery = state.batteryGlance { activityText("\(battery.percent)%") }
@@ -236,7 +260,7 @@ struct CoveRoot: View {
     }
 
     private var mediaPanel: some View {
-        MediaView(media: media, queue: state.localQueue, spotifyQueue: state.spotifyQueue,
+        MediaView(media: media, queue: state.localQueue,
                   preferences: state.advanced, section: $state.mediaSection, immersive: immersive)
     }
 
@@ -268,7 +292,7 @@ struct NotchDock: View {
     @Namespace private var selection
 
     static func width(for count: Int) -> CGFloat {
-        CGFloat(count * 30 + max(0, count - 1) * 2 + 8)
+        CGFloat(count * 26 + max(0, count - 1) * 2 + 8)
     }
 
     var body: some View {
@@ -283,21 +307,21 @@ struct NotchDock: View {
                     .overlay { Capsule().strokeBorder(.white.opacity(0.14)).allowsHitTesting(false) }
             }
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.87), value: state.tab)
+        .animation(reduceMotion ? nil : NotchDesign.selection, value: state.tab)
     }
 
     private var buttons: some View {
         HStack(spacing: 2) {
             ForEach(state.visibleTabs) { tab in
-                let selected = state.tab == tab
+                let selected = state.tab == tab || tab == .today && !state.visibleTabs.contains(state.tab)
                 let title = tab == .today ? "Dashboard" : tab.rawValue
                 Button {
                     if tab == .today { state.openWidget(nil) } else { state.tab = tab }
                 } label: {
                     Image(systemName: tab.icon)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(selected ? paper : muted)
-                        .frame(width: 30, height: 24)
+                        .frame(width: 26, height: 23)
                         .background {
                             if selected {
                                 Capsule().fill(.white.opacity(0.18))
@@ -426,18 +450,17 @@ struct CoveSilhouette: Shape {
         let compactRounding = min(15, rect.height / 2)
         let bottomRadius = compactRounding + (radius - compactRounding) * opening
         guard notched else {
-            return UnevenRoundedRectangle(topLeadingRadius: 13 + 5 * opening, bottomLeadingRadius: bottomRadius,
-                                          bottomTrailingRadius: bottomRadius, topTrailingRadius: 13 + 5 * opening)
-                .path(in: rect)
+            let islandRadius = min(rect.height / 2, 14 + (radius - 14) * opening)
+            return RoundedRectangle(cornerRadius: islandRadius, style: .continuous).path(in: rect)
         }
 
-        let shoulder = min(5 + opening * 5, rect.width / 6, rect.height / 4)
+        let shoulder = min(4 + opening * 8, rect.width / 6, rect.height / 4)
         let left = rect.minX + shoulder
         let right = rect.maxX - shoulder
         let radius = min(bottomRadius, (right - left) / 2, (rect.height - shoulder) / 2)
         let top = rect.minY
         let bottom = rect.maxY
-        let quarterCircle = 0.55228475
+        let quarterCircle = 0.61
         let lip = shoulder * quarterCircle
         let corner = radius * quarterCircle
 
@@ -470,14 +493,8 @@ struct PanelHeader<Trailing: View>: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: tab.icon)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(accent)
-                .frame(width: 25, height: 25)
-                .background(accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-                .accessibilityHidden(true)
-            Text(tab.rawValue)
-                .font(.system(size: 16, weight: .semibold))
+            Label(tab.rawValue, systemImage: tab.icon)
+                .font(.system(size: 14, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
             trailing()
@@ -585,9 +602,8 @@ struct SectionLabel: View {
     }
 
     var body: some View {
-        Label(title.uppercased(), systemImage: icon)
-            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-            .tracking(0.7)
+        Label(title, systemImage: icon)
+            .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(color)
             .accessibilityLabel(title)
     }
@@ -615,8 +631,7 @@ struct EmptyNotice: View {
 
 extension View {
     func coveCard() -> some View {
-        background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 13))
-            .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(.white.opacity(0.075)).allowsHitTesting(false) }
+        background(NotchDesign.card, in: RoundedRectangle(cornerRadius: NotchDesign.cardRadius, style: .continuous))
     }
 }
 
@@ -627,13 +642,12 @@ struct TodayView: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            PanelHeader(tab: .today) {
-                if !showingTimers {
-                    Text(Date.now, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day())
-                        .font(.system(size: 11, weight: .medium)).foregroundStyle(muted)
-                }
-                IconAction(showingTimers ? "Return to Today" : "Named timers",
-                           icon: showingTimers ? "rectangle.grid.2x2" : "timer") { showingTimers.toggle() }
+            HStack {
+                Text(Date.now, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day())
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(muted)
+                Spacer()
+                IconAction(showingTimers ? "Return to Focus" : "Named timers",
+                           icon: showingTimers ? "arrow.uturn.backward" : "timer") { showingTimers.toggle() }
             }
             if showingTimers { TimerBoard(store: state.timerBoard) }
             else {
@@ -652,7 +666,7 @@ struct TodayView: View {
     private var focusCard: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                SectionLabel("Focus timer", icon: "timer", color: peach)
+                Image(systemName: "timer").foregroundStyle(peach).accessibilityHidden(true)
                 Spacer()
                 PanelSegments(title: "Timer mode", options: FocusMode.allCases,
                               selection: Binding(get: { state.mode }, set: state.selectMode), label: \.rawValue)
