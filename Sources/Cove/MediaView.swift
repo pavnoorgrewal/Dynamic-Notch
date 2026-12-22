@@ -426,7 +426,7 @@ struct MediaView: View {
     }
 }
 
-private struct PlaybackScrubber: View {
+struct PlaybackScrubber: View {
     let fraction: Double
     let keyboardStep: Double
     let color: Color

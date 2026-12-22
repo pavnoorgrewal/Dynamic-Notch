@@ -28,6 +28,9 @@ struct CoveRoot: View {
     let open: () -> Void
     let close: () -> Void
     var editDashboard: () -> Void = {}
+    var editLibrary: () -> Void = {}
+    var settings: () -> Void = {}
+    var widgetSettings: (DashboardWidget) -> Void = { _ in }
     var immersive: () -> Void = {}
     @AppStorage("Notch.mediaArtwork") private var showsArtwork = true
     @AppStorage("Notch.mediaIndicator") private var showsIndicator = true
@@ -39,13 +42,13 @@ struct CoveRoot: View {
     var body: some View {
         GeometryReader { geometry in
             let shape = CoveSilhouette(capHeight: layout.capHeight, notched: layout.notchWidth != nil, radius: layout.radius)
-            let target = layout.frame(for: .expanded(state.tab, state.widget), mediaSection: state.mediaSection)
+            let target = state.frame(in: layout, presentation: .expanded(state.tab, state.widget))
             let chrome = NotchChrome(bounds: CGRect(origin: .zero, size: geometry.size),
                                      compactHeight: layout.compactSize.height, expandedHeight: target.height)
             let destinationWidth = target.width - 2 * contentInset
             let contentHeight = max(1, target.height - layout.capHeight - NotchChrome.dockReserve - 11)
             let canInteract = state.expanded && chrome.contentReveal > 0.46
-            let dock = chrome.dock(width: NotchDock.width(for: state.visibleTabs.count))
+            let dock = chrome.dock(width: NotchDock.width(for: state.visibleTabs.count + 1))
 
             ZStack(alignment: .top) {
                 ZStack(alignment: .top) {
@@ -71,7 +74,7 @@ struct CoveRoot: View {
                 .position(x: chrome.surface.midX, y: chrome.surface.midY)
 
                 if state.expanded || chrome.dockReveal > 0.001 {
-                    NotchDock(state: state)
+                    NotchDock(state: state, settings: settings)
                         .position(x: dock.midX, y: dock.midY)
                         .opacity(chrome.dockReveal)
                         .allowsHitTesting(state.expanded && chrome.dockReveal > 0.45)
@@ -244,13 +247,14 @@ struct CoveRoot: View {
             if let widget = state.widget {
                 VStack(spacing: 7) {
                     HStack(spacing: 7) {
-                        IconAction("Back to dashboard", icon: "chevron.left") { state.openWidget(nil) }
+                        IconAction("Back to Widget Library", icon: "chevron.left") { state.tab = .library }
                         Text(widget.title).font(.system(size: 14, weight: .semibold))
                         Spacer()
                     }
                     widgetContent(widget)
                 }
-            } else { DashboardView(state: state, edit: editDashboard) }
+            } else { HomeView(state: state, edit: editDashboard) }
+        case .library: DashboardView(state: state, edit: editDashboard, editLibrary: editLibrary, settings: widgetSettings)
         case .shelf: ShelfView(state: state)
         case .agenda: AgendaView(agenda: state.agenda)
         case .media: mediaPanel
@@ -278,7 +282,8 @@ struct CoveRoot: View {
         case .reminders: RemindersPanel(store: state.reminders)
         case .system: SystemView(weather: state.weather, expanded: state.expanded)
         case .media: mediaPanel
-        case .agenda: AgendaView(agenda: state.agenda)
+        case .agenda, .month: AgendaView(agenda: state.agenda)
+        case .timer: TimerBoard(store: state.timerBoard)
         case .shelf: ShelfView(state: state)
         case .clipboard: ClipboardPanel(store: state.workspace)
         }
@@ -288,6 +293,7 @@ struct CoveRoot: View {
 
 struct NotchDock: View {
     @ObservedObject var state: CoveState
+    var settings: () -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var selection
@@ -314,8 +320,10 @@ struct NotchDock: View {
     private var buttons: some View {
         HStack(spacing: 2) {
             ForEach(state.visibleTabs) { tab in
-                let selected = state.tab == tab || tab == .today && !state.visibleTabs.contains(state.tab)
-                let title = tab == .today ? "Dashboard" : tab.rawValue
+                let selectedTab = state.tab == .today && state.widget != nil || !state.visibleTabs.contains(state.tab)
+                    ? .library : state.tab
+                let selected = selectedTab == tab
+                let title = tab == .today ? "Home" : tab.rawValue
                 Button {
                     if tab == .today { state.openWidget(nil) } else { state.tab = tab }
                 } label: {
@@ -342,6 +350,14 @@ struct NotchDock: View {
                         .disabled(state.visibleTabs.last == tab)
                 }
             }
+            Button(action: settings) {
+                Image(systemName: "gearshape").font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(muted).frame(width: 26, height: 23)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(NotchButtonStyle(radius: 12))
+            .help("Settings")
+            .accessibilityLabel("Settings")
         }
         .padding(.horizontal, 4)
         .frame(height: NotchChrome.dockHeight)

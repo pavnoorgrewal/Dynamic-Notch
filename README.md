@@ -1,15 +1,26 @@
-# Dynamic Notch 3.0
+# Dynamic Notch 4.0
 
-Dynamic Notch expands from the Mac camera notch. On other displays it creates a virtual notch below the menu bar. The redesign uses one native panel for the dashboard, its widgets, media, Calendar, Clipboard and Shelf. Open it by hovering, clicking the cap or choosing **Open Dashboard** from the menu bar. Dragging files over the cap switches directly to Shelf.
+Dynamic Notch expands from the Mac camera notch. On other displays it creates a virtual notch below the menu bar. The redesign uses one native panel for Home, Widget Library, Now Playing, Calendar, Clipboard and Shelf. Open it by hovering, clicking the cap or choosing **Open Home** from the menu bar. Dragging files over the cap switches directly to Shelf.
 
 ## Notch states
 
 - **Idle** uses a small black silhouette when there’s no active content. Set an idle mark or custom artwork in Settings if you prefer a visible indicator.
 - **Compact activity** widens around the camera to show current playback artwork and a playback activity indicator, or an active timer, meeting, or battery notice.
-- **Expanded player** opens from the playback activity with artwork, track details, scrubbing, and transport controls. The dock switches to the dashboard and other tools.
-- **Dashboard** opens from the idle notch. Its default page groups Now Playing, Calendar, Weather, Notes, Focus, Camera, Clipboard, Tools, Agents, and Files. Saved dashboard layouts carry forward.
+- **Expanded player** opens from the playback activity with artwork, track details, scrubbing, and transport controls. The dock switches to Home or other tools.
+- **Home** opens from the idle notch. It contains live widgets for the selected layout. The Widget Library provides the full catalog and opens each widget on its own.
 
-The notch animates around the same top-center anchor across these states. Interrupted window animations carry their current size and velocity into the next destination, and the dock travels with the lower edge of the panel. The camera edge stays black while the lower body uses a clipped dark material. Reduce Motion and Reduce Transparency use the system preferences. Hovering over an idle notch opens Dashboard. Hovering over playback opens Now Playing by default and can be changed in Settings.
+The notch animates around the same top-center anchor across these states. Interrupted window animations carry their current size and velocity into the next destination, and the dock travels with the lower edge of the panel. The camera edge stays black while the lower body uses a clipped dark material. Reduce Motion and Reduce Transparency use the system preferences. Hovering over playback opens Home by default. Change this in Settings → Media to open Now Playing directly.
+
+## Personalize Home
+
+Use the layout menu at the right of Home to switch between your saved layouts or choose **Edit Home**. Edit Home is also available in Widget Library and under **Settings → Widgets**. The editor shows the real Home composition, including available playback and upcoming events. Preview controls are read-only while editing.
+
+- **Compact** places media and the upcoming agenda next to stacked Camera and Focus tiles.
+- **Productivity** places media, upcoming events, the current month and Focus on one row.
+- **Minimal** starts with Focus. Remove it and pick any single widget from the gallery to make that widget your Home.
+- **Custom** layouts can be named, duplicated and saved. Drag a gallery item or existing tile to the desired position. Tile menus provide size, stack, unstack, move and remove actions. Choosing **Use as Home** applies the selected layout and saves your edits. Cancel discards the draft.
+
+On smaller screens Home first reduces column widths. Wide compositions scroll horizontally when they exceed the usable width. Removing a widget changes the selected layout only. It stays accessible in Widget Library, including through the library’s right-click actions. Existing custom dashboard placement remains available in the Library. At first launch 4.0 also copies the first populated page of a custom dashboard into a **Previous Layout** Home preset.
 
 ## Install and build
 
@@ -28,7 +39,7 @@ Run `Scripts/build.sh` for a release build on the current architecture. Use the 
 
 | Feature | Use |
 | --- | --- |
-| Dashboard | Launch a widget from the icon grid. The editor has three pages, drag-and-drop ordering and gallery placement, compact and wide tiles, presets, search, and Cancel and Done. |
+| Widget Library | Launch a widget from the icon grid. Switch pages to find more widgets. Right-click to add or remove a widget on Home or open its settings. |
 | Media | Automatically follows supported desktop playback. Use the same player for playback, seeking when supported, output routing, and recent tracks. Music can expose shuffle, repeat, favorites and lyrics through Automation. Import a track-specific LRC file when Lyrics is available. The local audio queue supports drag reordering. |
 | Clipboard | Capture text, images, rich text, links, colors, code and file references locally. Search, filter, star, tag, recopy or drag entries. Capture starts when enabled. Image entries use bounded thumbnails. |
 | Shelf | Drop files or links onto the notch or Shelf and drag them back out. Use the item context menu for Quick Look, Finder, sharing, copying, or removal. Clearing Shelf removes references. Pin folders from the **Tools** widget. |
@@ -57,7 +68,7 @@ Open **Now Playing → ⋯ → Local Audio Queue** to add files, drag a handle t
 
 ### Reminders and Advanced settings
 
-Choose **Open Reminders** from the Dynamic Notch menu bar or add the Reminders tile in the dashboard editor. Allow access when prompted. Use the list picker and **Completed** toggle to browse, the plus button to add an item, or the circle beside an item to complete or reopen it. Existing local Workspace to-dos are stored independently. [Apple EventKit access](https://developer.apple.com/documentation/EventKit/accessing-the-event-store)
+Choose **Open Reminders** from the Dynamic Notch menu bar or add Reminders from the Widget Gallery. Allow access when prompted. Use the list picker and **Completed** toggle to browse, the plus button to add an item, or the circle beside an item to complete or reopen it. Existing local Workspace to-dos are stored independently. [Apple EventKit access](https://developer.apple.com/documentation/EventKit/accessing-the-event-store)
 
 Open **Settings → Advanced** for the dashboard shortcut, background polling, motion speed, configuration import and export, and diagnostics. Use **Settings → Displays** to edit the default profile or a specific display. The export covers advanced choices and display profiles. Clipboard history, bookmarks and reminder data stay on the Mac. If you hide the menu bar item, opening the app again brings up Settings. Open **Clipboard** to set an age limit for unstarred captured clipboard items.
 
@@ -116,10 +127,20 @@ The final pass used actual SwiftUI views hosted in AppKit capture windows at the
 - **Idle sample.** With hover and desktop-media detection disabled for an isolated launch, three samples showed 0.3–0.4% CPU and approximately 74 MiB RSS. This is a short local observation.
 - **MacBook checks.** Inspect the physical camera seam directly under bright and dark menu bars. Check with Reduce Motion and Reduce Transparency enabled system-wide, then test native fullscreen Spaces, external displays and wake. Verify live Music/Spotify/VLC switching with Automation permission, real Finder drag-in and drag-out, Quick Look, connected Agenda and Reminders, and camera activation. The screenshots use fixture playback and the immersive screenshot shows the existing app view in a test window.
 
+### 4.0 review
+
+The references guided the wide live Home, taller icon library and centered navigation capsule. The notch reuses its existing black camera edge and glass surface. The Compact preset combines motion and agenda information with smaller secondary controls. Productivity expands to fit its month and timer, while a single tile fits the Minimal preset. [Droppy notch guide](https://getdroppy.app/docs/notch) · [NotchNook](https://getnotchnook.com/) · [Alcove](https://tryalcove.com/)
+
+The capture set in `dist/Home Review` shows Compact, Productivity, Minimal, a saved Custom layout, both library pages, the editor and the dock. The captures use fixture playback and calendar data in actual AppKit windows. The first visual review caught clipped Focus controls and a cramped editor. The second pass refined the Focus rail, expanded the editor workspace and made medium-width layouts adapt before switching to horizontal scrolling.
+
+- **Functional checks.** 23 tests passed, including layout persistence, migration, stacked widget sizing, reordering, removal and display geometry. The live AppKit controller checked resizing with layout changes and removal, camera-center anchoring, hover, dock traversal, Escape and Shelf drag retention.
+- **Manual checks.** Account-backed playback and EventKit permissions, physical drag gestures in the editor, physical external displays, and fullscreen Spaces need end-to-end verification with the user's applications and hardware.
+
 ### Source map
 
 - `CoveApp.swift`, `NotchGeometry.swift`, `CoveState.swift`, `CoveViews.swift`, `NotchPreferences.swift` and `AdvancedPreferences.swift` coordinate the panel, routes, appearance and settings.
-- `Dashboard.swift` contains widget definitions, layout persistence, the launcher and editor.
+- `HomeLayout.swift`, `HomeView.swift` and `HomeEditor.swift` contain the saved layouts, widget compositions and live editor.
+- `Dashboard.swift` contains widget definitions, icons, the library and its arrangement editor.
 - `ClipboardPanel.swift` and `WorkspaceTools.swift` contain the clipboard UI and local data.
 - `MediaStore.swift` handles automatic desktop session arbitration, playback commands, artwork caching and recent tracks. `MediaView.swift` renders the unified player. `LocalPlaybackQueue.swift` handles local files.
 - `ToolViews.swift`, `Utilities.swift`, `SystemTools.swift`, `CameraMirror.swift` and `Reminders.swift` contain widget views and platform integrations.

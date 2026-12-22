@@ -62,6 +62,7 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     private var globalClick: Any?
     private var settingsWindow: NSWindow?
     private var dashboardWindow: NSWindow?
+    private var homeWindow: NSWindow?
     private var immersiveWindow: NSWindow?
     private var hover = NotchHover()
     private var openedFromMenu = false
@@ -188,12 +189,15 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         let root = CoveRoot(state: state, media: state.media, localPlayback: state.localQueue, layout: layout,
                             open: { [weak self] in self?.openFromCap() },
                             close: { [weak self] in self?.setExpanded(false, suppressUntilExit: true) },
-                            editDashboard: { [weak self] in self?.showDashboardEditor() },
+                            editDashboard: { [weak self] in self?.showHomeEditor() },
+                            editLibrary: { [weak self] in self?.showDashboardEditor() },
+                            settings: { [weak self] in self?.showSettings() },
+                            widgetSettings: { [weak self] widget in self?.showSettingsPage(widget == .media ? .media : widget == .clipboard ? .clipboard : .widgets) },
                             immersive: { [weak self] in self?.showImmersivePlayer() })
         let host = NSHostingView(rootView: root)
         host.sizingOptions = []
         panel.contentView = host
-        panel.setFrame(layout.frame(for: state.presentation, mediaSection: state.mediaSection), display: true)
+        panel.setFrame(state.frame(in: layout), display: true)
         if state.advanced.options.enabled { panel.orderFrontRegardless() }
         else { panel.orderOut(nil) }
     }
@@ -232,7 +236,7 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         }
         guard let screen, let panel, state.advanced.options.enabled else { return }
         let layout = displayLayout(screen)
-        let target = layout.frame(for: state.presentation, mediaSection: state.mediaSection)
+        let target = state.frame(in: layout)
         guard target != resize?.target, target != panel.frame || resize != nil else { return }
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             stopResizing()
@@ -274,11 +278,11 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         let local = CGPoint(x: point.x - frame.minX, y: max(0, frame.maxY - point.y))
         let bounds = CGRect(origin: .zero, size: frame.size)
         guard frame.insetBy(dx: 0, dy: hover ? -1 : 0).contains(point) else { return false }
-        let expanded = layout.frame(for: .expanded(state.tab, state.widget), mediaSection: state.mediaSection)
+        let expanded = state.frame(in: layout, presentation: .expanded(state.tab, state.widget))
         let chrome = NotchChrome(bounds: bounds, compactHeight: layout.compactSize.height,
                                  expandedHeight: expanded.height)
         let shape = CoveSilhouette(capHeight: layout.capHeight, notched: layout.notchWidth != nil, radius: layout.radius)
-        return chrome.contains(local, shape: shape, dockWidth: NotchDock.width(for: state.visibleTabs.count),
+        return chrome.contains(local, shape: shape, dockWidth: NotchDock.width(for: state.visibleTabs.count + 1),
                                hover: hover)
     }
 
@@ -316,7 +320,7 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
                                    openDelay: defaults.object(forKey: "Notch.hoverDelay") as? Double ?? 0.09,
                                    closeDelay: defaults.object(forKey: "Notch.collapseDelay") as? Double ?? 0.14) {
             if open {
-                state.openCapDestination(preferMedia: defaults.object(forKey: "Notch.startOnMedia") as? Bool ?? true)
+                state.openCapDestination(preferMedia: defaults.object(forKey: "Notch.startOnMedia") as? Bool ?? false)
             }
             setExpanded(open)
         }
@@ -352,7 +356,7 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         appearance.state = state.classicAppearance ? .on : .off
         menu.addItem(appearance)
         menu.addItem(.separator())
-        menu.addItem(item("Open Dashboard", #selector(openDashboard)))
+        menu.addItem(item("Open Home", #selector(openDashboard)))
         menu.addItem(item("Open Reminders", #selector(openReminders)))
         menu.addItem(item("Settings…", #selector(showSettings), key: ","))
         menu.addItem(item("Quit Dynamic Notch", #selector(quit), key: "q"))
@@ -414,12 +418,15 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         setExpanded(false, suppressUntilExit: true)
     }
 
-    @objc private func showSettings() {
+    @objc private func showSettings() { showSettingsPage(.general) }
+
+    private func showSettingsPage(_ page: NotchSettings.Page) {
+        setExpanded(false, suppressUntilExit: true)
         let displays = NSScreen.screens.compactMap { screen in screen.coveIdentifier.map { ($0, screen.localizedName) } }
         let view = NotchSettings(state: state, settings: state.advanced, media: state.media, displays: displays, updateDisplay: { [weak self] in self?.updateDisplay() },
                                  toggleLogin: { [weak self] in self?.toggleLogin() },
-                                 editDashboard: { [weak self] in self?.showDashboardEditor() },
-                                 diagnostics: { [weak self] in self?.diagnostics() ?? "" })
+                                 editDashboard: { [weak self] in self?.showHomeEditor() },
+                                 diagnostics: { [weak self] in self?.diagnostics() ?? "" }, page: page)
         settingsWindow = showWindow(settingsWindow, title: "Dynamic Notch Settings", view: view)
     }
 
@@ -429,6 +436,23 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         return ["Dynamic Notch \(version)", ProcessInfo.processInfo.operatingSystemVersionString,
                 "Displays: \(NSScreen.screens.count)", "Polling: \(mode)",
                 "Reduce Motion: \(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? "On" : "Off")"].joined(separator: "\n")
+    }
+
+    private func showHomeEditor() {
+        if homeWindow?.isVisible == true {
+            homeWindow?.makeKeyAndOrderFront(nil)
+            return
+        }
+        setExpanded(false, suppressUntilExit: true)
+        let view = HomeEditor(state: state, draft: state.homeLayouts, cancel: { [weak self] in
+            self?.homeWindow?.close()
+        }, save: { [weak self] layouts in
+            guard let self else { return }
+            self.state.homeLayouts = layouts
+            self.homeWindow?.close()
+            self.openDashboard()
+        })
+        homeWindow = showWindow(homeWindow, title: "Edit Home", view: view)
     }
 
     private func showDashboardEditor() {
@@ -443,7 +467,7 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             self?.state.dashboard = layout
             self?.dashboardWindow?.close()
         })
-        dashboardWindow = showWindow(dashboardWindow, title: "Dashboard", view: view)
+        dashboardWindow = showWindow(dashboardWindow, title: "Widget Library Layout", view: view)
     }
 
     private func showImmersivePlayer() {

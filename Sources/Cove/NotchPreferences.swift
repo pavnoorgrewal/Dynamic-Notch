@@ -46,7 +46,7 @@ struct NotchSettings: View {
     @AppStorage("Notch.pinOpen") private var pin = false
     @AppStorage("Notch.dismissOutside") private var dismissOutside = true
     @AppStorage("Notch.idleMark") private var idleMark = false
-    @AppStorage("Notch.startOnMedia") private var startOnMedia = true
+    @AppStorage("Notch.startOnMedia") private var startOnMedia = false
     @AppStorage("Notch.batteryGlance") private var batteryGlance = true
     @AppStorage("Notch.focusGlance") private var focusGlance = true
     @AppStorage("Notch.playbackGlance") private var playbackGlance = true
@@ -133,8 +133,8 @@ struct NotchSettings: View {
                 Toggle("Dismiss on outside click", isOn: $dismissOutside).disabled(pin)
             }
         case .widgets:
-            Section("Dashboard and dock") {
-                Button("Edit dashboard…", action: editDashboard)
+            Section("Home and dock") {
+                Button("Edit Home…", action: editDashboard)
                 Toggle("Use compact dock", isOn: $state.compactDock)
                 Toggle("Include Workspace in the dock", isOn: $state.workspaceEnabled)
                 Button("Reset dock order", action: state.resetTabOrder)

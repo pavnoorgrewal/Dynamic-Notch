@@ -85,11 +85,45 @@ struct AgentStatusView: View {
         let startedAt: Date?
     }
 
+    var compact = false
+    var open: () -> Void = {}
     @AppStorage("Notch.agentEventsPath") private var path = ""
     @State private var events: [Event] = []
     @State private var unreadable = false
 
     var body: some View {
+        Group {
+            if compact { summary }
+            else { fullPanel }
+        }
+        .task(id: path) {
+            guard !path.isEmpty else { return }
+            while !Task.isCancelled {
+                load()
+                do { try await Task.sleep(for: .seconds(2)) }
+                catch { return }
+            }
+        }
+    }
+
+    private var summary: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button(action: open) {
+                Label("Agents", systemImage: "terminal").font(.system(size: 11, weight: .semibold))
+            }.buttonStyle(NotchButtonStyle(radius: 5))
+            if events.isEmpty {
+                Text(path.isEmpty ? "Open Agents to connect a feed." : "No active sessions")
+                    .font(.system(size: 10)).foregroundStyle(muted)
+            } else {
+                ForEach(events.prefix(2)) { event in
+                    Text(event.agent + " · " + event.status).font(.system(size: 11)).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var fullPanel: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(path.isEmpty ? "Connect a local status feed" : URL(fileURLWithPath: path).lastPathComponent)
@@ -128,14 +162,6 @@ struct AgentStatusView: View {
             }
         }
         .padding(10).frame(maxHeight: .infinity).coveCard()
-        .task(id: path) {
-            guard !path.isEmpty else { return }
-            while !Task.isCancelled {
-                load()
-                do { try await Task.sleep(for: .seconds(2)) }
-                catch { return }
-            }
-        }
     }
 
     private func choose() {

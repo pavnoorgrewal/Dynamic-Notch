@@ -59,15 +59,17 @@ struct DisplayLayout {
     var availableWidth: CGFloat { 2 * min(center - screenFrame.minX, screenFrame.maxX - center) }
     var availableHeight: CGFloat { anchor - screenFrame.minY }
 
-    func frame(for presentation: NotchPresentation, mediaSection: MediaSection = .player) -> NSRect {
+    func frame(for presentation: NotchPresentation, mediaSection: MediaSection = .player,
+               homeWidth: CGFloat? = nil) -> NSRect {
         Self.frame(for: presentation, center: center, anchor: anchor, availableWidth: availableWidth,
                    availableHeight: availableHeight, idleSize: idleSize, compactSize: compactSize,
-                   profile: profile, mediaSection: mediaSection)
+                   profile: profile, mediaSection: mediaSection, homeWidth: homeWidth)
     }
 
     static func frame(for presentation: NotchPresentation, center: CGFloat, anchor: CGFloat,
                       availableWidth: CGFloat, availableHeight: CGFloat, idleSize: CGSize,
-                      compactSize: CGSize, profile: DisplayProfile, mediaSection: MediaSection = .player) -> NSRect {
+                      compactSize: CGSize, profile: DisplayProfile, mediaSection: MediaSection = .player,
+                      homeWidth: CGFloat? = nil) -> NSRect {
         let size: CGSize
         switch presentation {
         case .idle: size = idleSize
@@ -79,7 +81,10 @@ struct DisplayLayout {
                 content = CGSize(width: 370, height: mediaSection == .player ? 173 : 288)
             case .clipboard: content = CGSize(width: 586, height: 233)
             case .agenda: content = CGSize(width: 468, height: 242)
-            case .today where widget == nil: content = CGSize(width: 448, height: 235)
+            case .library: content = CGSize(width: 464, height: 245)
+            case .today where widget == nil:
+                content = CGSize(width: homeWidth.map { max(idleSize.width + 28, $0 + 68) } ?? 448,
+                                 height: homeWidth == nil ? 235 : 167)
             case .shelf: content = CGSize(width: 422, height: 188)
             case .today:
                 switch widget {

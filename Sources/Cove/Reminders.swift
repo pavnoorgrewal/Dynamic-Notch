@@ -131,7 +131,10 @@ final class RemindersStore: ObservableObject {
     private let backend: ReminderBackend
     private var watcher: AnyCancellable?
     private var pending: Task<Void, Never>?
-    private var active = false
+    enum Surface: Hashable { case panel, home }
+
+    private var visible: Set<Surface> = []
+    private var active: Bool { !visible.isEmpty }
     private var revision = 0
 
     init(backend: ReminderBackend) {
@@ -139,10 +142,12 @@ final class RemindersStore: ObservableObject {
         access = backend.access
     }
 
-    func setVisible(_ visible: Bool) {
-        guard active != visible else { return }
-        active = visible
-        if visible {
+    func setVisible(_ visible: Bool, from surface: Surface = .panel) {
+        let wasActive = active
+        if visible { self.visible.insert(surface) }
+        else { self.visible.remove(surface) }
+        guard active != wasActive else { return }
+        if active {
             watcher = backend.changes
                 .receive(on: RunLoop.main).sink { [weak self] in self?.requestReload() }
             requestReload()

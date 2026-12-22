@@ -2,8 +2,11 @@ import AppKit
 import SwiftUI
 
 enum DashboardWidget: String, Codable, CaseIterable, Identifiable {
-    case media, agenda, weather, notes, focus, camera, clipboard, shelf, system, shortcuts, awake, agents, tools, reminders
+    case media, agenda, weather, notes, focus, camera, clipboard, shelf, system, shortcuts, awake, agents, tools, reminders, timer, month
     var id: Self { self }
+    var homeSizes: [HomeWidgetSize] {
+        self == .media || self == .agenda || self == .month ? [.regular, .wide] : HomeWidgetSize.allCases
+    }
     var title: String {
         switch self {
         case .media: "Now Playing"
@@ -11,10 +14,12 @@ enum DashboardWidget: String, Codable, CaseIterable, Identifiable {
         case .weather: "Weather"
         case .notes: "Notes"
         case .focus: "Focus"
+        case .timer: "Timers"
+        case .month: "Month"
         case .camera: "Camera"
         case .clipboard: "Clipboard"
-        case .shelf: "Files"
-        case .system: "System"
+        case .shelf: "File Shelf"
+        case .system: "System Monitor"
         case .shortcuts: "Shortcuts"
         case .awake: "Stay Awake"
         case .agents: "Agents"
@@ -26,13 +31,15 @@ enum DashboardWidget: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .media: "music.note"
         case .agenda: "calendar"
-        case .weather: "sun.max"
+        case .weather: "cloud.sun.fill"
         case .notes: "note.text"
-        case .focus: "circle.lefthalf.filled"
-        case .camera: "camera.aperture"
+        case .focus: "moon.fill"
+        case .timer: "timer"
+        case .month: "calendar"
+        case .camera: "camera.fill"
         case .clipboard: "clipboard"
-        case .shelf: "tray.and.arrow.down"
-        case .system: "gauge.with.dots.needle.50percent"
+        case .shelf: "folder.fill"
+        case .system: "chart.xyaxis.line"
         case .shortcuts: "square.stack"
         case .awake: "cup.and.saucer"
         case .agents: "terminal"
@@ -43,7 +50,7 @@ enum DashboardWidget: String, Codable, CaseIterable, Identifiable {
     var category: String {
         switch self {
         case .media: "Media"
-        case .agenda, .notes, .focus, .clipboard, .shelf, .reminders: "Productivity"
+        case .agenda, .notes, .focus, .clipboard, .shelf, .reminders, .timer, .month: "Productivity"
         case .weather, .camera, .system, .awake: "System"
         case .shortcuts, .agents: "Automation"
         case .tools: "Utilities"
@@ -51,9 +58,9 @@ enum DashboardWidget: String, Codable, CaseIterable, Identifiable {
     }
     var tint: Color {
         switch self {
-        case .agenda: Color(red: 1, green: 0.46, blue: 0.45)
+        case .agenda, .month: Color(red: 1, green: 0.46, blue: 0.45)
         case .media, .focus, .camera: Color(red: 0.72, green: 0.63, blue: 1)
-        case .weather, .notes, .awake: Color(red: 1, green: 0.80, blue: 0.39)
+        case .weather, .notes, .awake, .timer: Color(red: 1, green: 0.80, blue: 0.39)
         case .shelf, .tools: Color(red: 0.55, green: 0.74, blue: 1)
         case .clipboard, .system: Color(red: 0.52, green: 0.87, blue: 0.76)
         case .shortcuts, .agents, .reminders: Color(red: 0.88, green: 0.87, blue: 1)
@@ -143,12 +150,14 @@ struct DashboardIcon: View {
                         .font(.system(size: tileSide * 0.43, weight: .medium))
                 }
             }
-            .foregroundStyle(tile.widget.tint)
+            .foregroundStyle(LinearGradient(colors: [tile.widget.tint.opacity(0.96), tile.widget.tint.opacity(0.69)],
+                                            startPoint: .top, endPoint: .bottom))
+            .shadow(color: tile.widget.tint.opacity(0.21), radius: 6, y: 2)
             .frame(width: tile.wide ? tileSide + unit : tileSide, height: tileSide)
             .background {
                 RoundedRectangle(cornerRadius: tileRadius, style: .continuous)
-                    .fill(LinearGradient(colors: [tile.widget.tint.opacity(highlighted ? 0.27 : 0.15),
-                                                  .white.opacity(highlighted ? 0.10 : 0.055)],
+                    .fill(LinearGradient(colors: [tile.widget.tint.opacity(highlighted ? 0.34 : 0.22),
+                                                  Color(white: highlighted ? 0.15 : 0.09)],
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
             }
             .overlay {
@@ -168,6 +177,8 @@ struct DashboardIcon: View {
 struct DashboardView: View {
     @ObservedObject var state: CoveState
     var edit: () -> Void
+    var editLibrary: () -> Void = {}
+    var settings: (DashboardWidget) -> Void = { _ in }
     @State private var hovered: DashboardWidget?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -186,23 +197,36 @@ struct DashboardView: View {
                 .accessibilityLabel("First dashboard page")
                 .help("First dashboard page")
                 Spacer()
-                IconAction("Edit dashboard", icon: "slider.horizontal.3", diameter: 23, action: edit)
+                IconAction("Arrange Widget Library", icon: "arrow.up.arrow.down", diameter: 23, action: editLibrary)
+                IconAction("Edit Home", icon: "slider.horizontal.3", diameter: 23, action: edit)
             }
+            let layout = state.libraryLayout
             GeometryReader { geometry in
                 let unit = min(84, max(45, (geometry.size.width - 32) / 5))
                 ScrollView {
                     VStack(spacing: 6) {
-                        if state.dashboard.pages[state.dashboardPage].isEmpty {
+                        if layout.pages[state.dashboardPage].isEmpty {
                             Text("This page is empty.").foregroundStyle(muted).padding(24)
                         }
-                        ForEach(Array(state.dashboard.rows(page: state.dashboardPage).enumerated()), id: \.offset) { _, row in
+                        ForEach(Array(layout.rows(page: state.dashboardPage).enumerated()), id: \.offset) { _, row in
                             HStack(spacing: 8) {
                                 ForEach(row) { tile in
                                     Button { state.openWidget(tile.widget) } label: {
                                         DashboardIcon(tile: tile, unit: unit, highlighted: hovered == tile.widget)
                                     }
                                     .buttonStyle(NotchButtonStyle(radius: 13))
-                                    .onHover { inside in hovered = inside ? tile.widget : nil }
+                                    .contextMenu {
+                                        if state.homeLayout.contains(tile.widget) {
+                                            Button("Remove from Home") { state.setOnHome(tile.widget, included: false) }
+                                        } else {
+                                            Button("Add to Home") { state.setOnHome(tile.widget, included: true) }
+                                        }
+                                        Button("Widget Settings") { settings(tile.widget) }
+                                    }
+                                    .onHover { inside in
+                                        if inside { hovered = tile.widget }
+                                        else if hovered == tile.widget { hovered = nil }
+                                    }
                                     .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hovered)
                                 }
                             }

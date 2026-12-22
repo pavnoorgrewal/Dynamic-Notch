@@ -38,6 +38,7 @@ enum FocusMode: String, CaseIterable {
 enum CoveTab: String, CaseIterable, Identifiable {
     case today = "Today"
     case shelf = "Shelf"
+    case library = "Widget Library"
     case agenda = "Agenda"
     case media = "Media"
     case system = "System"
@@ -47,7 +48,8 @@ enum CoveTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var icon: String {
         switch self {
-        case .today: "square.grid.2x2"
+        case .today: "house"
+        case .library: "square.grid.2x2"
         case .shelf: "tray"
         case .agenda: "calendar"
         case .media: "play.circle"
@@ -116,6 +118,34 @@ final class CoveState: ObservableObject {
     @Published var dashboard: DashboardLayout {
         didSet { save(dashboard, "Notch.dashboard.v2") }
     }
+    @Published var homeLayouts: HomeLayouts {
+        didSet { save(homeLayouts, HomeLayouts.storageKey) }
+    }
+
+    var homeLayout: HomeLayout { homeLayouts.current }
+
+    var libraryLayout: DashboardLayout {
+        var layout = dashboard
+        let placed = Set(layout.pages.flatMap { $0.map(\.widget) })
+        for widget in DashboardWidget.allCases where !placed.contains(widget) {
+            for page in layout.pages.indices where layout.place(widget, page: page) { break }
+        }
+        return layout
+    }
+
+    func setOnHome(_ widget: DashboardWidget, included: Bool) {
+        var draft = homeLayout
+        if included {
+            guard !draft.contains(widget) else { return }
+            draft.place(widget)
+        } else { draft.remove(widget) }
+        homeLayouts.update(draft)
+    }
+
+    func frame(in layout: DisplayLayout, presentation: NotchPresentation? = nil) -> NSRect {
+        layout.frame(for: presentation ?? self.presentation, mediaSection: mediaSection, homeWidth: homeLayout.idealWidth)
+    }
+
     let awake: StayAwake
     let reminders: RemindersStore
     let localQueue: LocalPlaybackQueue
@@ -124,7 +154,7 @@ final class CoveState: ObservableObject {
     func openWidget(_ widget: DashboardWidget?) {
         switch widget {
         case .media: tab = .media
-        case .agenda: tab = .agenda
+        case .agenda, .month: tab = .agenda
         case .shelf: tab = .shelf
         case .clipboard: tab = .clipboard
         default:
@@ -160,7 +190,7 @@ final class CoveState: ObservableObject {
         tabOrder.filter { tab in
             switch tab {
             case .workspace: workspaceEnabled
-            case .agenda, .system: !compactDock
+            case .agenda, .media, .system: !compactDock
             default: true
             }
         }
@@ -215,7 +245,9 @@ final class CoveState: ObservableObject {
         localQueue = LocalPlaybackQueue(defaults: defaults)
         advanced = AdvancedPreferences(defaults: defaults)
         self.media = media ?? MediaStore(defaults: defaults)
-        dashboard = DashboardLayout.load(defaults.data(forKey: "Notch.dashboard.v2"))
+        let legacy = DashboardLayout.load(defaults.data(forKey: "Notch.dashboard.v2"))
+        dashboard = legacy
+        homeLayouts = HomeLayouts.load(defaults.data(forKey: HomeLayouts.storageKey), legacy: legacy)
         workspace = WorkspaceStore(defaults: defaults)
         timerBoard = TimerBoardStore(defaults: defaults)
         workspaceEnabled = defaults.bool(forKey: "Notch.workspaceEnabled")
@@ -223,7 +255,13 @@ final class CoveState: ObservableObject {
         let storedOrder = (defaults.stringArray(forKey: "Notch.tabOrder") ?? []).compactMap(CoveTab.init(rawValue:))
         compactDock = defaults.object(forKey: "Notch.compactDock") as? Bool ?? storedOrder.isEmpty
         var found = Set<CoveTab>()
-        tabOrder = (storedOrder + CoveTab.allCases).filter { found.insert($0).inserted }
+        var order = (storedOrder + CoveTab.allCases).filter { found.insert($0).inserted }
+        if !storedOrder.contains(.library), let library = order.firstIndex(of: .library),
+           let tray = order.firstIndex(of: .shelf), library > tray + 1 {
+            order.remove(at: library)
+            order.insert(.library, at: tray + 1)
+        }
+        tabOrder = order
         idleArt = defaults.data(forKey: "Notch.idleArt").flatMap { try? JSONDecoder().decode(ShelfFile.self, from: $0) }
         weather = WeatherStore(defaults: defaults)
         alerts = NotchAlerts(defaults: defaults)
@@ -236,6 +274,7 @@ final class CoveState: ObservableObject {
             min(duration, max(0, defaults.integer(forKey: "Cove.focusRemaining")))
         deadline = defaults.object(forKey: "Cove.focusDeadline") as? Date
         finished = deadline == nil && remaining == 0
+        if defaults.data(forKey: HomeLayouts.storageKey) == nil { save(homeLayouts, HomeLayouts.storageKey) }
         tick(playSound: false)
         workspace.setEnabled(true)
         clock = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect().sink { [weak self] _ in
