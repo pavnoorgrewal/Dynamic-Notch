@@ -68,10 +68,13 @@ private final class MirrorSession: ObservableObject {
         guard running, snapshotAvailable, !takingSnapshot else { return }
         error = nil
         takingSnapshot = true
+        let request = ticket
         let receiver = SnapshotDelegate { [weak self] data in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.takingSnapshot = false
+                self.queue.async { self.captureDelegate = nil }
+                guard self.ticket == request else { return }
                 if let data {
                     let save = NSSavePanel()
                     save.allowedContentTypes = [.jpeg]
@@ -83,7 +86,6 @@ private final class MirrorSession: ObservableObject {
                 } else {
                     self.error = "Couldn’t capture a snapshot."
                 }
-                self.queue.async { self.captureDelegate = nil }
             }
         }
         queue.async {
@@ -198,6 +200,8 @@ private struct CameraSurface: NSViewRepresentable {
 
 struct CameraMirror: View {
     let expanded: Bool
+    let dismiss: () -> Void
+    @Environment(\.notchMotionReduced) private var reduceMotion
     @StateObject private var mirror = MirrorSession()
     @AppStorage("Notch.cameraMirrored") private var mirrored = true
     @AppStorage("Notch.cameraFit") private var compactSize = false
@@ -222,7 +226,10 @@ struct CameraMirror: View {
                         IconAction("Save camera snapshot", icon: "camera") { mirror.snapshot(mirrored: mirrored) }
                             .disabled(mirror.takingSnapshot)
                     }
-                    IconAction("Stop preview", icon: "stop.fill", action: mirror.stop)
+                }
+                IconAction("Close camera mirror", icon: "xmark") {
+                    mirror.stop()
+                    dismiss()
                 }
             }
             if mirror.running {
@@ -230,14 +237,24 @@ struct CameraMirror: View {
                 CameraSurface(session: mirror.session, mirrored: mirrored)
                     .frame(maxWidth: compactSize ? 250 : .infinity)
                     .frame(maxWidth: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .accessibilityLabel("Live camera preview")
+                    .transition(.opacity)
+            } else if mirror.starting {
+                VStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Starting camera…").font(.system(size: 11)).foregroundStyle(muted)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.black.opacity(0.36), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .transition(.opacity)
             } else {
                 Text(mirror.error ?? "Preview your camera framing.")
                     .foregroundStyle(muted)
                     .font(.system(size: 11))
-                Action(mirror.starting ? "Starting…" : "Start preview", icon: "video", action: mirror.start)
-                    .disabled(mirror.starting)
+                if mirror.error != nil {
+                    Action("Try Again", icon: "video", action: mirror.start)
+                }
                 if AVCaptureDevice.authorizationStatus(for: .video) == .denied {
                     Button("Camera Settings") {
                         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
@@ -253,7 +270,11 @@ struct CameraMirror: View {
         .padding(11)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .coveCard()
-        .onChange(of: expanded) { _, open in if !open { mirror.stop() } }
+        .animation(reduceMotion ? nil : NotchMotion.route, value: mirror.running)
+        .onChange(of: expanded, initial: true) { _, open in
+            if open { mirror.start() }
+            else { mirror.stop() }
+        }
         .onDisappear { mirror.stop() }
     }
 }

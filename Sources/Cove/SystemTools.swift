@@ -224,7 +224,7 @@ struct SystemView: View {
             case .weather: NotchWeatherView(store: weather)
             case .apps: LauncherView()
             case .shortcuts: ShortcutsView()
-            case .camera: CameraMirror(expanded: expanded)
+            case .camera: CameraMirror(expanded: expanded, dismiss: { section = .status })
             }
         }
     }

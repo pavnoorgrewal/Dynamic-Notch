@@ -227,19 +227,22 @@ struct ImmersivePlayer: View {
                         Text(media.track?.title ?? "Nothing playing").font(.title2.bold()).lineLimit(1)
                         if let artist = media.track?.artist, !artist.isEmpty { Text(artist).foregroundStyle(muted).lineLimit(1) }
                     }
-                    if let track = media.track, media.canSeek {
+                    if let track = media.track, media.canSeek, track.duration > 0 {
                         TimelineView(.periodic(from: .now, by: 0.3)) { _ in
-                            Slider(value: Binding(get: { min(track.duration, seekDraft ?? media.elapsedPosition()) },
-                                                  set: { seekDraft = $0 }),
-                                   in: 0...track.duration, onEditingChanged: { editing in
-                                if !editing, let seekDraft { media.seek(to: seekDraft); self.seekDraft = nil }
-                            }).accessibilityLabel("Playback position").tint(accent)
+                            let elapsed = min(track.duration, seekDraft ?? media.elapsedPosition())
+                            PlaybackScrubber(fraction: elapsed / track.duration, keyboardStep: 5 / track.duration, color: accent) { fraction, finished in
+                                let seconds = fraction * track.duration
+                                if finished { media.seek(to: seconds); seekDraft = nil }
+                                else { seekDraft = seconds }
+                            }.accessibilityLabel("Playback position")
                         }
                     }
                     HStack(spacing: 20) {
-                        IconAction("Previous track", icon: "backward.fill") { media.send(.previous) }
-                        IconAction("Play or pause", icon: media.track?.playing == true ? "pause.fill" : "play.fill") { media.send(.toggle) }
-                        IconAction("Next track", icon: "forward.fill") { media.send(.next) }
+                        if media.supports(.previous) { IconAction("Previous track", icon: "backward.fill") { media.send(.previous) } }
+                        if media.supports(.toggle) {
+                            IconAction("Play or pause", icon: media.track?.playing == true ? "pause.fill" : "play.fill") { media.send(.toggle) }
+                        }
+                        if media.supports(.next) { IconAction("Next track", icon: "forward.fill") { media.send(.next) } }
                     }.disabled(!media.live)
                 }
                 .frame(maxWidth: min(geometry.size.width - 32, 390))

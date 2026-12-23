@@ -62,7 +62,7 @@ struct ClipboardPanel: View {
     @State private var copied: UUID?
     @State private var editing: UUID?
     @State private var tags = ""
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.notchMotionReduced) private var reduceMotion
 
     private var entries: [WorkspaceClip] {
         store.clips.filter { entry in

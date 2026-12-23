@@ -55,6 +55,8 @@ final class LocalPlaybackQueue: ObservableObject {
     @Published private(set) var playing = false
     @Published private(set) var message: String?
     @Published private(set) var artwork: NSImage?
+    @Published private var seekTarget: Double?
+    private var seekRevision = 0
 
     private struct Snapshot: Codable {
         let current: QueuedAudio?
@@ -143,17 +145,32 @@ final class LocalPlaybackQueue: ObservableObject {
 
     func restart() { seek(0) }
 
-    var elapsed: Double { max(0, player.currentTime().seconds.isFinite ? player.currentTime().seconds : 0) }
+    var elapsed: Double {
+        if let seekTarget { return seekTarget }
+        let seconds = player.currentTime().seconds
+        return seconds.isFinite ? max(0, seconds) : 0
+    }
     var duration: Double {
         guard let seconds = player.currentItem?.duration.seconds, seconds.isFinite else { return 0 }
         return max(0, seconds)
     }
     func seek(_ time: Double) {
         guard time.isFinite, duration > 0 else { return }
-        player.seek(to: CMTime(seconds: max(0, min(duration, time)), preferredTimescale: 600))
+        let target = max(0, min(duration, time))
+        seekRevision &+= 1
+        let revision = seekRevision
+        seekTarget = target
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self, revision == self.seekRevision else { return }
+                self.seekTarget = nil
+            }
+        }
     }
 
     private func loadCurrent(autoplay: Bool) {
+        seekRevision &+= 1
+        seekTarget = nil
         if let completionObserver { NotificationCenter.default.removeObserver(completionObserver) }
         if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }
         completionObserver = nil

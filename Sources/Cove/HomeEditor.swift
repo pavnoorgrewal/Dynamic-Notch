@@ -9,6 +9,8 @@ struct HomeEditor: View {
     @State private var query = ""
     @State private var confirmsReset = false
     @State private var confirmsDelete = false
+    @State private var hoveredDrop: DashboardWidget?
+    @State private var endDrop = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var name: Binding<String> {
@@ -72,10 +74,15 @@ struct HomeEditor: View {
                     Label("Drop here", systemImage: "plus")
                         .font(.caption).foregroundStyle(.secondary)
                         .frame(width: 91, height: 58)
-                        .background(.quaternary.opacity(0.37), in: RoundedRectangle(cornerRadius: 9))
-                        .dropDestination(for: String.self) { values, _ in place(values.first) }
+                        .background(endDrop ? Color.accentColor.opacity(0.19) : Color.secondary.opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 9))
+                        .dropDestination(for: String.self) { values, _ in place(values.first) } isTargeted: {
+                            endDrop = $0
+                        }
                         .accessibilityLabel("Drop at end of Home")
-                }.padding(.bottom, 5)
+                }
+                .padding(.bottom, 5)
+                .animation(reduceMotion ? nil : NotchMotion.selection, value: draft.current.columns)
             }.frame(height: 76)
 
             HStack {
@@ -86,7 +93,7 @@ struct HomeEditor: View {
             }
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 133), spacing: 7)], spacing: 7) {
-                    ForEach(DashboardWidget.allCases.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }) { widget in
+                    ForEach(DashboardWidget.visibleCases.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }) { widget in
                         let included = draft.current.contains(widget)
                         Button {
                             if !included { change { $0.place(widget) } }
@@ -166,8 +173,13 @@ struct HomeEditor: View {
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
+        .background(hoveredDrop == tile.widget ? Color.accentColor.opacity(0.17) : .clear,
+                    in: RoundedRectangle(cornerRadius: 6))
         .draggable(tile.widget.rawValue)
-        .dropDestination(for: String.self) { values, _ in place(values.first, before: tile.widget) }
+        .dropDestination(for: String.self) { values, _ in place(values.first, before: tile.widget) } isTargeted: { targeted in
+            if targeted { hoveredDrop = tile.widget }
+            else if hoveredDrop == tile.widget { hoveredDrop = nil }
+        }
     }
 
     private func change(_ action: (inout HomeLayout) -> Void) {

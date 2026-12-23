@@ -32,7 +32,8 @@ struct MediaView: View {
     @State private var confirmClear = false
     @State private var outputs: [OutputDevice] = []
     @State private var selectedOutput: AudioDeviceID = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.notchMotionReduced) private var reduceMotion
+    @Environment(\.notchIsClosing) private var isClosing
 
     var body: some View {
         VStack(spacing: 7) {
@@ -216,9 +217,31 @@ struct MediaView: View {
         let artist = localPlayer ? local?.artist : external?.artist
         let playing = localPlayer ? queue.playing : media.live && external?.playing == true
         let artwork = localPlayer ? queue.artwork : media.artwork
-        let duration = localPlayer ? queue.duration : media.canSeek ? external?.duration ?? 0 : 0
-        let tint = preferences.options.artworkTint && !localPlayer ? media.artworkAccent.map(Color.init(nsColor:)) ?? accent : accent
-        return VStack(spacing: 6) {
+        let duration = localPlayer ? queue.duration : external?.duration ?? 0
+        let baseTint = preferences.options.experience.accentColor
+        let tint = preferences.options.artworkTint && !localPlayer ? media.artworkAccent.map(Color.init(nsColor:)) ?? baseTint : baseTint
+        if title == nil {
+            return AnyView(HStack(spacing: 9) {
+                Image(systemName: media.connectionIssue == nil ? "waveform" : "exclamationmark.circle")
+                    .font(.system(size: 17, weight: .medium)).foregroundStyle(baseTint)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(media.connectionIssue == nil ? "Now Playing" : "Playback connection")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(media.connectionIssue ?? "Play media in a supported app.")
+                        .font(.system(size: 10)).foregroundStyle(muted).lineLimit(3)
+                    if media.connectionIssue != nil {
+                        Button("Check Connection", action: media.retryAutomation)
+                            .buttonStyle(.borderless).font(.system(size: 10))
+                    }
+                }
+                Spacer(minLength: 3)
+                playerActions
+            }
+            .padding(.horizontal, 4)
+            .frame(maxWidth: .infinity, alignment: .leading))
+        }
+
+        return AnyView(VStack(spacing: 6) {
             HStack(spacing: 10) {
                 if showsArtwork { cover(artwork) }
                 VStack(alignment: .leading, spacing: 3) {
@@ -226,9 +249,6 @@ struct MediaView: View {
                         .font(.system(size: 15, weight: .semibold)).lineLimit(1)
                     if let artist, !artist.isEmpty {
                         Text(artist).font(.system(size: 11)).foregroundStyle(muted).lineLimit(1)
-                    } else if title == nil {
-                        Text(media.error ?? "Play something on your Mac.").font(.system(size: 11))
-                            .foregroundStyle(muted).lineLimit(2)
                     }
                     if !localPlayer, let album = external?.album, album != artist {
                         Text(album).font(.system(size: 10)).foregroundStyle(muted.opacity(0.86)).lineLimit(1)
@@ -239,7 +259,7 @@ struct MediaView: View {
                 playerActions
             }
             if duration > 0 {
-                TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                TimelineView(.animation(minimumInterval: 0.25, paused: !playing || isClosing)) { _ in
                     scrubber(duration: duration, color: tint)
                 }
             }
@@ -259,37 +279,39 @@ struct MediaView: View {
                         }
                     }
                 }
-                if title != nil || localPlayer {
-                    transport(playing: playing)
-                } else if media.error != nil {
-                    Button("Retry Automation", action: media.retryAutomation)
-                        .buttonStyle(.borderless).font(.system(size: 11))
-                }
+                transport(playing: playing)
             }
             .frame(height: 30)
         }
         .padding(.horizontal, 2)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: title)
+        .animation(reduceMotion ? nil : NotchMotion.route, value: title))
     }
 
     private func scrubber(duration: Double, color: Color) -> some View {
         let position = localPlayer ? queue.elapsed : media.elapsedPosition()
-        let elapsed = min(duration, max(0, seekDraft ?? position))
+        let canSeek = localPlayer || media.canSeek
+        let elapsed = min(duration, max(0, (canSeek ? seekDraft : nil) ?? position))
         return HStack(spacing: 7) {
             Text(time(elapsed)).frame(minWidth: 29, alignment: .leading)
-            PlaybackScrubber(fraction: elapsed / duration, keyboardStep: 5 / duration, color: color) { fraction, finished in
-                let value = fraction * duration
-                if finished { seek(value); seekDraft = nil }
-                else { seekDraft = value }
-            }
-            .accessibilityLabel("Playback position")
-            .accessibilityValue(time(elapsed))
-            .accessibilityAdjustableAction { direction in
-                if direction == .increment || direction == .decrement {
-                    seek(min(duration, max(0, elapsed + (direction == .increment ? 10 : -10))))
+            if canSeek {
+                PlaybackScrubber(fraction: elapsed / duration, keyboardStep: 5 / duration, color: color) { fraction, finished in
+                    let value = fraction * duration
+                    if finished { seek(value); seekDraft = nil }
+                    else { seekDraft = value }
                 }
+                .accessibilityLabel("Playback position")
+                .accessibilityValue(time(elapsed))
+                .accessibilityAdjustableAction { direction in
+                    if direction == .increment || direction == .decrement {
+                        seek(min(duration, max(0, elapsed + (direction == .increment ? 10 : -10))))
+                    }
+                }
+            } else {
+                ProgressView(value: elapsed, total: duration)
+                    .tint(color)
+                    .accessibilityLabel("Playback progress")
             }
-            Text("−" + time(duration - elapsed)).frame(minWidth: 33, alignment: .trailing)
+            Text("−" + time(ceil(duration - elapsed))).frame(minWidth: 33, alignment: .trailing)
         }
         .font(.system(size: 10, weight: .medium, design: .monospaced))
         .foregroundStyle(muted)
@@ -311,7 +333,7 @@ struct MediaView: View {
                 .help("Open \(media.source.rawValue)")
                 .accessibilityLabel("Open \(media.source.rawValue) from artwork")
                 .simultaneousGesture(DragGesture(minimumDistance: 32).onEnded { drag in
-                    guard media.live,
+                    guard preferences.options.experience.navigationGestures, media.live,
                           abs(drag.translation.width) > abs(drag.translation.height) * 1.5 else { return }
                     media.send(drag.translation.width < 0 ? .next : .previous)
                 })
@@ -320,30 +342,22 @@ struct MediaView: View {
 
     private func transport(playing: Bool) -> some View {
         HStack(spacing: 9) {
-            transportButton(localPlayer ? "Restart track" : "Previous track", "backward.fill") {
-                if localPlayer { queue.restart() } else { media.send(.previous) }
-            }.disabled(localPlayer && queue.current == nil)
-            transportButton(playing ? "Pause" : "Play", playing ? "pause.fill" : "play.fill", primary: true) {
-                if localPlayer { queue.toggle() } else { media.send(.toggle) }
+            if localPlayer || media.supports(.previous) {
+                NotchTransportButton(localPlayer ? "Restart track" : "Previous track", symbol: "backward.fill") {
+                    media.send(.previous, local: localPlayer ? queue : nil)
+                }.disabled(localPlayer && queue.current == nil)
             }
-            transportButton("Next track", "forward.fill") {
-                if localPlayer { queue.skip() } else { media.send(.next) }
-            }.disabled(localPlayer && queue.order.upcoming.isEmpty)
+            if localPlayer || media.supports(.toggle) {
+                NotchTransportButton(playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill", primary: true) {
+                    media.send(.toggle, local: localPlayer ? queue : nil)
+                }
+            }
+            if localPlayer || media.supports(.next) {
+                NotchTransportButton("Next track", symbol: "forward.fill") {
+                    media.send(.next, local: localPlayer ? queue : nil)
+                }.disabled(localPlayer && queue.order.upcoming.isEmpty)
+            }
         }
-    }
-
-    private func transportButton(_ title: String, _ icon: String, primary: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: primary ? 19 : 14, weight: .semibold))
-                .foregroundStyle(primary ? .white : paper.opacity(0.84))
-                .frame(width: primary ? 37 : 32, height: 30)
-                .background(.white.opacity(primary ? 0.075 : 0), in: Capsule())
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(NotchButtonStyle(radius: 14))
-        .help(title)
-        .accessibilityLabel(title)
     }
 
     private func sideButton(_ title: String, _ symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -432,6 +446,8 @@ struct PlaybackScrubber: View {
     let color: Color
     let change: (Double, Bool) -> Void
     @State private var interacting = false
+    @State private var pointerFocus = false
+    @FocusState private var focused: Bool
 
     var body: some View {
         GeometryReader { geometry in
@@ -444,11 +460,17 @@ struct PlaybackScrubber: View {
                     Circle().fill(color).frame(width: 8, height: 8)
                         .offset(x: min(max(0, width - 8), max(0, width * fraction - 4)))
                 }
+                if focused && !pointerFocus {
+                    Capsule().strokeBorder(color.opacity(0.85), lineWidth: 1)
+                        .frame(height: 8)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
             }
             .frame(height: geometry.size.height)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged {
+                    pointerFocus = true
                     interacting = true
                     change(min(1, max(0, $0.location.x / max(1, width))), false)
                 }
@@ -459,15 +481,57 @@ struct PlaybackScrubber: View {
         }
         .frame(height: 18)
         .focusable()
-        .onKeyPress(.leftArrow) {
-            change(max(0, fraction - keyboardStep), true)
-            return .handled
-        }
-        .onKeyPress(.rightArrow) {
-            change(min(1, fraction + keyboardStep), true)
+        .focused($focused)
+        .focusEffectDisabled()
+        .onChange(of: focused) { _, value in if !value { pointerFocus = false } }
+        .onKeyPress(keys: [.leftArrow, .rightArrow], phases: .down) { press in
+            pointerFocus = false
+            let delta = press.key == .leftArrow ? -keyboardStep : keyboardStep
+            change(min(1, max(0, fraction + delta)), true)
             return .handled
         }
         .accessibilityElement(children: .ignore)
+        .accessibilityAdjustableAction { direction in
+            if direction == .increment || direction == .decrement {
+                let delta = direction == .increment ? keyboardStep : -keyboardStep
+                change(min(1, max(0, fraction + delta)), true)
+            }
+        }
+    }
+}
+
+struct NotchTransportButton: View {
+    let title: String
+    let symbol: String
+    var primary = false
+    var compact = false
+    let action: () -> Void
+    @Environment(\.notchMotionReduced) private var reduceMotion
+
+    init(_ title: String, symbol: String, primary: Bool = false, compact: Bool = false,
+         action: @escaping () -> Void) {
+        self.title = title
+        self.symbol = symbol
+        self.primary = primary
+        self.compact = compact
+        self.action = action
+    }
+
+    var body: some View {
+        let size: CGFloat = compact ? (primary ? 29 : 25) : (primary ? 36 : 32)
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: primary ? (compact ? 14 : 17) : (compact ? 11 : 13), weight: .semibold))
+                .foregroundStyle(primary ? .white : paper.opacity(0.88))
+                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                .frame(width: size, height: size)
+                .background(.white.opacity(primary ? 0.12 : 0), in: Circle())
+                .contentShape(Circle())
+                .animation(reduceMotion ? nil : NotchMotion.press, value: symbol)
+        }
+        .buttonStyle(NotchButtonStyle(radius: size / 2))
+        .help(title)
+        .accessibilityLabel(title)
     }
 }
 
@@ -476,7 +540,9 @@ struct NotchArtwork: View {
     let size: CGFloat
     let radius: CGFloat
     @State private var current: NSImage?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var previous: NSImage?
+    @State private var blend: Double = 1
+    @Environment(\.notchMotionReduced) private var reduceMotion
 
     init(image: NSImage?, size: CGFloat, radius: CGFloat) {
         self.image = image
@@ -487,29 +553,44 @@ struct NotchArtwork: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: radius)
-                .fill(LinearGradient(colors: [raised, Color(white: 0.10)],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-            if let displayed = current {
-                Image(nsImage: displayed)
-                    .resizable().scaledToFill()
-                    .frame(width: size, height: size)
-                    .id(ObjectIdentifier(displayed))
-                    .transition(.opacity)
-            } else {
-                Image(systemName: "music.note")
-                    .font(.system(size: size * 0.43, weight: .medium)).foregroundStyle(muted)
-                    .transition(.opacity)
-            }
+            LinearGradient(colors: [raised, Color(white: 0.10)], startPoint: .topLeading, endPoint: .bottomTrailing)
+            cover(previous)
+            cover(current).opacity(blend)
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: radius))
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .task(id: image.map(ObjectIdentifier.init)) {
-            if image == nil && current != nil {
-                do { try await Task.sleep(for: .milliseconds(reduceMotion ? 0 : 190)) }
+            guard image !== current else { return }
+            if image == nil && current != nil && !reduceMotion {
+                do { try await Task.sleep(for: NotchMotion.artworkGrace) }
                 catch { return }
             }
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.20)) { current = image }
+            guard !Task.isCancelled else { return }
+            if reduceMotion {
+                previous = nil
+                current = image
+                blend = 1
+            } else {
+                previous = current
+                blend = 0
+                current = image
+                withAnimation(NotchMotion.artwork) { blend = 1 }
+                do { try await Task.sleep(for: .milliseconds(260)) }
+                catch { return }
+                previous = nil
+            }
+        }
+    }
+
+    @ViewBuilder private func cover(_ image: NSImage?) -> some View {
+        if let image {
+            Image(nsImage: image).resizable().scaledToFill().frame(width: size, height: size)
+        } else {
+            ZStack {
+                Color(white: 0.13)
+                Image(systemName: "music.note")
+                    .font(.system(size: size * 0.43, weight: .medium)).foregroundStyle(muted)
+            }
         }
     }
 }
@@ -517,14 +598,17 @@ struct NotchArtwork: View {
 struct PlaybackMark: View {
     let playing: Bool
     var color = accent
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.notchMotionReduced) private var reduceMotion
+    @Environment(\.notchIsClosing) private var isClosing
+    var compact = false
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !playing || reduceMotion)) { context in
+        let animates = playing && !reduceMotion && (!isClosing || compact)
+        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !animates)) { context in
             HStack(spacing: 2) {
                 ForEach(0..<5) { index in
                     let weight = 1 - Double(abs(index - 2)) * 0.19
-                    let phase = playing && !reduceMotion ? context.date.timeIntervalSinceReferenceDate * 6 : 0
+                    let phase = animates ? context.date.timeIntervalSinceReferenceDate * 6 : 0
                     let pulse = playing ? (1 + sin(phase + Double(index) * 1.12)) / 2 : 0
                     Capsule().fill(color.opacity(playing ? 0.94 : 0.45))
                         .frame(width: 2, height: playing ? 4 + weight * (3 + pulse * 8) : 4)

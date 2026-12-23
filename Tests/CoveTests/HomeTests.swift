@@ -5,7 +5,7 @@ final class HomeTests: XCTestCase {
     func testPresetsAndLegacyLayoutMigration() throws {
         let fresh = HomeLayouts.load(nil, legacy: .standard)
         XCTAssertEqual(fresh.layouts.map(\.name), ["Compact", "Productivity", "Minimal"])
-        XCTAssertEqual(fresh.current.columns.last?.map(\.widget), [.camera, .focus])
+        XCTAssertEqual(fresh.current.columns.last?.map(\.widget), [.camera, .timer])
 
         var legacy = DashboardLayout.standard
         legacy.remove(.media)
@@ -20,17 +20,17 @@ final class HomeTests: XCTestCase {
 
     func testHomeOrderingStackSizingAndRemoval() {
         var layout = HomeLayout.Preset.compact.makeLayout()
-        layout.place(.focus, before: .camera)
-        XCTAssertEqual(layout.columns.last?.map(\.widget), [.focus, .camera])
+        layout.place(.timer, before: .camera)
+        XCTAssertEqual(layout.columns.last?.map(\.widget), [.timer, .camera])
         layout.unstack(.camera)
         XCTAssertTrue(layout.canStack(.camera))
         layout.stack(.camera)
         XCTAssertEqual(layout.columns.count, 3)
         XCTAssertTrue(layout.isValid)
 
-        layout.resize(.focus, to: .wide)
+        layout.resize(.timer, to: .wide)
         XCTAssertEqual(layout.columns.count, 4)
-        XCTAssertEqual(layout.tiles.first { $0.widget == .focus }?.size, .wide)
+        XCTAssertEqual(layout.tiles.first { $0.widget == .timer }?.size, .wide)
         layout.resize(.media, to: .small)
         XCTAssertEqual(layout.tiles.first { $0.widget == .media }?.size, .regular)
 
@@ -87,10 +87,10 @@ final class HomeTests: XCTestCase {
         XCTAssertEqual(reopened.homeLayout, state.homeLayout)
 
         var all = HomeLayout(name: "All widgets", columns: [])
-        for widget in DashboardWidget.allCases { all.place(widget) }
+        for widget in DashboardWidget.visibleCases { all.place(widget) }
         state.homeLayouts.add(all)
         XCTAssertTrue(screen.contains(state.frame(in: display)))
-        state.tab = .library
+        state.showPage(.dropBox)
         XCTAssertGreaterThan(state.frame(in: display).height, compact.height)
     }
 }

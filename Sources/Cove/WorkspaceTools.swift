@@ -28,15 +28,16 @@ final class WorkspaceStore: ObservableObject {
     private var monitor: AnyCancellable?
     private var changeCount = 0
     private var enabled = false
+    private var updatingHistoryPolicy = false
 
     @Published var note: String { didSet { defaults.set(note, forKey: "Cove.note") } }
     @Published var notes: [LocalNote] { didSet { save(notes, key: "Notch.notes") } }
     @Published var script: String { didSet { defaults.set(script, forKey: "Cove.script") } }
     @Published var tasks: [WorkspaceTask] { didSet { save(tasks, key: "Cove.tasks") } }
     @Published private(set) var clips: [WorkspaceClip] { didSet { save(clips, key: "Cove.clips") } }
-    @Published var captureLimit: Int { didSet { defaults.set(captureLimit, forKey: "Notch.clipLimit"); trimHistory() } }
+    @Published var captureLimit: Int { didSet { defaults.set(captureLimit, forKey: "Notch.clipLimit"); if !updatingHistoryPolicy { trimHistory() } } }
     @Published var retentionDays: Int {
-        didSet { defaults.set(retentionDays, forKey: "Notch.clipRetentionDays"); trimHistory() }
+        didSet { defaults.set(retentionDays, forKey: "Notch.clipRetentionDays"); if !updatingHistoryPolicy { trimHistory() } }
     }
     @Published var excludedApps: String { didSet { defaults.set(excludedApps, forKey: "Notch.clipExcludedApps") } }
     @Published var paused = false { didSet { updateMonitor() } }
@@ -107,6 +108,14 @@ final class WorkspaceStore: ObservableObject {
     }
     func remove(_ id: UUID) { clips.removeAll { $0.id == id } }
     func clearHistory() { clips = [] }
+
+    func applyHistoryPolicy(limit: Int, retention: Int) {
+        updatingHistoryPolicy = true
+        captureLimit = limit
+        retentionDays = retention
+        updatingHistoryPolicy = false
+        trimHistory()
+    }
 
     func trimHistory(at date: Date = .now) {
         if retentionDays > 0, let cutoff = Calendar.current.date(byAdding: .day, value: -retentionDays, to: date) {

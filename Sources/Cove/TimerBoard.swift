@@ -8,24 +8,59 @@ struct NamedTimer: Codable, Identifiable {
     var remaining: Int
     var deadline: Date?
 
-    func seconds(at date: Date) -> Int {
-        deadline.map { max(0, Int(ceil($0.timeIntervalSince(date)))) } ?? remaining
+    var countdown: TimerCountdown {
+        get { TimerCountdown(duration: duration, savedRemaining: Double(remaining), deadline: deadline) }
+        set { remaining = Int(ceil(newValue.savedRemaining)); deadline = newValue.deadline }
     }
+
+    func seconds(at date: Date) -> Int { countdown.seconds(at: date) }
 }
 
 final class TimerBoardStore: ObservableObject {
     private let defaults: UserDefaults
-    @Published private(set) var timers: [NamedTimer] {
-        didSet {
-            if let data = try? JSONEncoder().encode(timers) { defaults.set(data, forKey: "Notch.timers") }
-        }
-    }
+    @Published private(set) var primary: FocusSession
+    private var pendingPrimaryWrite: DispatchWorkItem?
+    @Published private(set) var timers: [NamedTimer] { didSet { saveNamedTimers() } }
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
+        primary = FocusSession.restore(from: defaults)
         timers = defaults.data(forKey: "Notch.timers")
             .flatMap { try? JSONDecoder().decode([NamedTimer].self, from: $0) } ?? []
-        finishExpired(playSound: false)
+        if defaults.object(forKey: "Notch.focusContinueOnRestart") as? Bool == false {
+            timers = timers.map { timer in
+                guard timer.deadline != nil else { return timer }
+                var stopped = timer
+                stopped.deadline = nil
+                stopped.remaining = timer.duration
+                return stopped
+            }
+            saveNamedTimers()
+        } else {
+            finishExpired(playSound: false)
+        }
+    }
+
+    func updatePrimary(_ session: FocusSession, deferPersistence: Bool = false) {
+        primary = session
+        pendingPrimaryWrite?.cancel()
+        if deferPersistence {
+            let write = DispatchWorkItem { [weak self] in self?.persistPrimary() }
+            pendingPrimaryWrite = write
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.24, execute: write)
+        } else {
+            persistPrimary()
+        }
+    }
+
+    func persistPrimary() {
+        pendingPrimaryWrite?.cancel()
+        pendingPrimaryWrite = nil
+        if let data = try? JSONEncoder().encode(primary) { defaults.set(data, forKey: FocusSession.storageKey) }
+    }
+
+    private func saveNamedTimers() {
+        if let data = try? JSONEncoder().encode(timers) { defaults.set(data, forKey: "Notch.timers") }
     }
 
     @discardableResult
@@ -41,20 +76,16 @@ final class TimerBoardStore: ObservableObject {
     func toggle(_ id: UUID, at now: Date = .now) {
         guard let index = timers.firstIndex(where: { $0.id == id }) else { return }
         var timer = timers[index]
-        if timer.deadline != nil {
-            timer.remaining = timer.seconds(at: now)
-            timer.deadline = nil
-        } else {
-            if timer.remaining == 0 { timer.remaining = timer.duration }
-            timer.deadline = now.addingTimeInterval(Double(timer.remaining))
-        }
+        timer.countdown.toggle(at: now)
         timers[index] = timer
     }
 
     func remove(_ id: UUID) { timers.removeAll { $0.id == id } }
 
-    func finishExpired(at now: Date = .now, playSound: Bool = true) {
-        guard timers.contains(where: { $0.deadline.map { $0 <= now } ?? false }) else { return }
+    @discardableResult
+    func finishExpired(at now: Date = .now, playSound: Bool = true) -> [NamedTimer] {
+        let expired = timers.filter { $0.deadline.map { $0 <= now } ?? false }
+        guard !expired.isEmpty else { return [] }
         timers = timers.map { item in
             guard let deadline = item.deadline, deadline <= now else { return item }
             var finished = item
@@ -62,7 +93,14 @@ final class TimerBoardStore: ObservableObject {
             finished.deadline = nil
             return finished
         }
-        if playSound { (NSSound(named: "Glass") ?? NSSound(named: "Ping"))?.play() }
+        if playSound { playCompletionSound() }
+        return expired
+    }
+
+    func playCompletionSound() {
+        guard defaults.object(forKey: "Notch.focusSoundEnabled") as? Bool ?? true else { return }
+        let sound = defaults.string(forKey: "Notch.focusSound").flatMap(FocusSound.init(rawValue:)) ?? .glass
+        NSSound(named: NSSound.Name(sound.rawValue))?.play()
     }
 
     var nextDeadline: Date? { timers.compactMap(\.deadline).min() }
@@ -76,17 +114,23 @@ struct TimerBoard: View {
     @ObservedObject var store: TimerBoardStore
     @State private var name = ""
     @State private var minutes = 5
+    @State private var scroll = RulerScrollInput()
 
     var body: some View {
         VStack(spacing: 7) {
             HStack {
                 TextField("Timer name", text: $name).textFieldStyle(.roundedBorder).onSubmit(add)
-                Stepper("\(minutes) min", value: $minutes, in: 1...180)
-                    .font(.system(size: 11, design: .monospaced)).fixedSize()
-                Action("Start timer", icon: "plus", color: peach, action: add).disabled(store.timers.count >= 12)
+                TextField("Minutes", value: $minutes, format: .number)
+                    .textFieldStyle(.roundedBorder).frame(width: 53)
+                    .accessibilityLabel("Duration in minutes").onSubmit(add)
+                IconAction("Start timer", icon: "play.fill", action: add)
+                    .disabled(store.timers.count >= 12 || !(1...180).contains(minutes))
+            }
+            if (1...180).contains(minutes) {
+                FocusRuler(minutes: $minutes, color: peach, large: false, range: 1...180, scroll: scroll)
             }
             if store.timers.isEmpty {
-                EmptyNotice(icon: "timer", title: "Set another timer", detail: "Named timers can run alongside a focus session.")
+                EmptyNotice(icon: "timer", title: "No named timers", detail: "Named timers can run alongside the main timer.")
             } else {
                 TimelineView(.periodic(from: .now, by: 0.5)) { context in
                     ScrollView {

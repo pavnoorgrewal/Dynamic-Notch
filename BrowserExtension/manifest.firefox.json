@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "Dynamic Notch Browser Media",
+  "version": "1.0.0",
+  "description": "Share YouTube playback with Dynamic Notch on this Mac.",
+  "permissions": [
+    "nativeMessaging"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.youtube.com/*",
+        "https://youtube.com/*",
+        "https://music.youtube.com/*"
+      ],
+      "js": [
+        "media.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "browser-media@dynamicnotch.local",
+      "strict_min_version": "115.0"
+    }
+  }
+}

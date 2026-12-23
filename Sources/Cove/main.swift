@@ -1,9 +1,12 @@
 import AppKit
 
-MainActor.assumeIsolated {
+if CommandLine.arguments.dropFirst().first == "--browser-media-host" {
+    BrowserSocket.runHost(CommandLine.arguments)
+} else { MainActor.assumeIsolated {
     let application = NSApplication.shared
     let delegate = CoveAppDelegate()
     application.delegate = delegate
     application.setActivationPolicy(.accessory)
     application.run()
+}
 }

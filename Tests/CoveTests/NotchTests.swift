@@ -41,7 +41,9 @@ final class NotchTests: XCTestCase {
     func testCompactActivityPriority() {
         XCTAssertEqual(CompactActivity.resolve(dragging: true, battery: true, focus: true, completed: true, playing: true), .fileDrop)
         XCTAssertEqual(CompactActivity.resolve(dragging: false, battery: true, focus: true, completed: false, playing: true), .battery)
-        XCTAssertEqual(CompactActivity.resolve(dragging: false, battery: false, focus: true, completed: false, playing: true), .focus)
+        XCTAssertEqual(CompactActivity.resolve(dragging: false, battery: false, focus: true, completed: false, playing: true), .focusPlayback)
+        XCTAssertEqual(CompactActivity.resolve(dragging: false, battery: false, focus: true, completed: true, playing: true), .completedPlayback)
+        XCTAssertEqual(CompactActivity.resolve(dragging: false, battery: false, focus: false, completed: true, playing: false), .completed)
         XCTAssertEqual(CompactActivity.resolve(dragging: false, battery: false, focus: false, completed: false, playing: true), .playback)
     }
 
@@ -54,7 +56,7 @@ final class NotchTests: XCTestCase {
     }
 
     @MainActor
-    func testCapDestinationsHandlePlaybackAndFileDrag() {
+    func testPrimaryPagesHandlePlaybackAndFileDrag() {
         let name = "Notch.presentation.test." + UUID().uuidString
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
@@ -64,12 +66,12 @@ final class NotchTests: XCTestCase {
         XCTAssertEqual(state.presentation, .idle)
         state.fileDragTargeted = true
         state.refreshCompactActivity()
-        state.openCapDestination(preferMedia: true)
-        XCTAssertEqual(state.tab, .shelf)
+        state.showPage(.dropBox)
+        XCTAssertEqual(state.page, .dropBox)
         state.fileDragTargeted = false
         state.refreshCompactActivity()
-        state.openCapDestination(preferMedia: true)
-        XCTAssertEqual(state.tab, .today)
+        state.showPage(.home)
+        XCTAssertEqual(state.page, .home)
         XCTAssertEqual(state.presentation, .idle)
     }
 
@@ -127,6 +129,24 @@ final class NotchTests: XCTestCase {
         XCTAssertTrue(motion.sample(at: 1).settled)
     }
 
+    func testContentScalesInsideTheMovingSurfaceAndReachesFullSize() {
+        let target = CGSize(width: 696, height: 122)
+        let start = NotchChrome(bounds: CGRect(x: 0, y: 0, width: 256, height: 34),
+                                compactHeight: 34, expandedHeight: 207)
+        let moving = NotchChrome(bounds: CGRect(x: 0, y: 0, width: 410, height: 140),
+                                 compactHeight: 34, expandedHeight: 207)
+        let opened = NotchChrome(bounds: CGRect(x: 0, y: 0, width: 728, height: 207),
+                                 compactHeight: 34, expandedHeight: 207)
+        XCTAssertEqual(start.contentReveal, 0)
+        let scale = moving.contentFit(size: target, inset: 16, top: 36, bottom: 7)
+        XCTAssertGreaterThan(scale, 0)
+        XCTAssertLessThan(scale, 1)
+        XCTAssertLessThanOrEqual(target.width * scale, moving.surface.width - 32)
+        XCTAssertLessThanOrEqual(target.height * scale, moving.surface.height - 43 + 0.0001)
+        XCTAssertEqual(opened.dockReveal, 1)
+        XCTAssertEqual(opened.contentFit(size: target, inset: 16, top: 36, bottom: 7), 1)
+    }
+
     func testDockHoverBridgeAndTransparentCorners() {
         let bounds = CGRect(x: 0, y: 0, width: 504, height: 302)
         let chrome = NotchChrome(bounds: bounds, compactHeight: 37, expandedHeight: 302)
@@ -138,6 +158,24 @@ final class NotchTests: XCTestCase {
         XCTAssertTrue(chrome.contains(CGPoint(x: dock.midX, y: dock.midY), shape: shape, dockWidth: 198, hover: false))
         XCTAssertFalse(chrome.contains(CGPoint(x: 20, y: dock.midY), shape: shape, dockWidth: 198, hover: true))
         XCTAssertFalse(chrome.contains(CGPoint(x: 0, y: chrome.surface.maxY - 1), shape: shape, dockWidth: 198, hover: false))
+    }
+
+    func testDockDoesNotPullTheSurfaceUpWhileOpeningShortPanels() {
+        for destination in [122, 162, 240] {
+            let compactHeight = 34
+            var lastSurface = CGFloat(compactHeight)
+            for height in compactHeight...destination {
+                let chrome = NotchChrome(bounds: CGRect(x: 0, y: 0, width: 320, height: height),
+                                         compactHeight: CGFloat(compactHeight), expandedHeight: CGFloat(destination))
+                XCTAssertGreaterThanOrEqual(chrome.surface.height, lastSurface)
+                lastSurface = chrome.surface.height
+                if height == destination {
+                    XCTAssertEqual(chrome.dockReveal, 1)
+                    XCTAssertEqual(chrome.dock(width: NotchDock.width).maxY + NotchChrome.dockBottom,
+                                   CGFloat(height), accuracy: 0.0001)
+                }
+            }
+        }
     }
 
     func testLayoutsFitScaledDisplaysAndKeepMediaDetailsAnchored() {

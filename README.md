@@ -1,26 +1,27 @@
-# Dynamic Notch 4.0
+# Dynamic Notch 5.3.0
 
-Dynamic Notch expands from the Mac camera notch. On other displays it creates a virtual notch below the menu bar. The redesign uses one native panel for Home, Widget Library, Now Playing, Calendar, Clipboard and Shelf. Open it by hovering, clicking the cap or choosing **Open Home** from the menu bar. Dragging files over the cap switches directly to Shelf.
+Dynamic Notch expands from the Mac camera notch. On other displays it creates a virtual notch below the menu bar. Click the notch or choose **Open Home** from the menu bar. Enable **Hover or click** in **Settings → Behavior** to open it on hover. The floating dock contains **Home** and **Drop Box**. The gear in the upper-right opens the separate Settings window. See the [5.3 release notes](RELEASE_NOTES.md). Dragging a file over the notch opens Drop Box automatically.
 
 ## Notch states
 
 - **Idle** uses a small black silhouette when there’s no active content. Set an idle mark or custom artwork in Settings if you prefer a visible indicator.
 - **Compact activity** widens around the camera to show current playback artwork and a playback activity indicator, or an active timer, meeting, or battery notice.
-- **Expanded player** opens from the playback activity with artwork, track details, scrubbing, and transport controls. The dock switches to Home or other tools.
-- **Home** opens from the idle notch. It contains live widgets for the selected layout. The Widget Library provides the full catalog and opens each widget on its own.
+- **Now Playing** follows the current supported session and provides artwork, track details, scrubbing and the transport controls available for that session.
+- **Hover** gently extends the closed notch when the pointer enters. Adjust this separately from **Open Notch Using** in **Settings → Behavior**.
+- **Home** opens at the active widget layout’s size. Use controls in the tiles or open their details from the tile. Agenda and Calendar open contextual Home views where you can manage events and return to the widget layout.
 
-The notch animates around the same top-center anchor across these states. Interrupted window animations carry their current size and velocity into the next destination, and the dock travels with the lower edge of the panel. The camera edge stays black while the lower body uses a clipped dark material. Reduce Motion and Reduce Transparency use the system preferences. Hovering over playback opens Home by default. Change this in Settings → Media to open Now Playing directly.
+The notch animates around the same top-center anchor across these states. Interrupted window animations carry their current size and velocity into the next destination, and the dock travels with the lower edge of the panel. The camera edge stays black while the lower body uses a clipped dark material. Reduce Motion and Reduce Transparency use the system preferences. Hover over the compact album artwork for the title and artist. The preview works in either opening mode. Swipe left for the previous track or right for the next over the closed notch. These gestures use phased, precise scroll events from macOS and depend on the active player exposing that command. Adjust previews and gestures in **Settings → Now Playing**.
 
 ## Personalize Home
 
-Use the layout menu at the right of Home to switch between your saved layouts or choose **Edit Home**. Edit Home is also available in Widget Library and under **Settings → Widgets**. The editor shows the real Home composition, including available playback and upcoming events. Preview controls are read-only while editing.
+Open **Settings → Homepage** to select a layout or open the visual editor. You can also choose **Customize Home** from the notch’s contextual menu. The editor shows the Home composition with current playback and upcoming events. Preview controls are read-only while editing. **Settings → Widgets** controls whether a feature is enabled and whether it appears in the current layout. Removing a widget from Home preserves its saved data.
 
-- **Compact** places media and the upcoming agenda next to stacked Camera and Focus tiles.
-- **Productivity** places media, upcoming events, the current month and Focus on one row.
-- **Minimal** starts with Focus. Remove it and pick any single widget from the gallery to make that widget your Home.
+- **Compact** places media and the upcoming agenda next to stacked Camera and Timer tiles.
+- **Productivity** places media, upcoming events, the current month and Timer on one row.
+- **Minimal** starts with Timer. Remove it and pick any single widget from the gallery to make that widget your Home.
 - **Custom** layouts can be named, duplicated and saved. Drag a gallery item or existing tile to the desired position. Tile menus provide size, stack, unstack, move and remove actions. Choosing **Use as Home** applies the selected layout and saves your edits. Cancel discards the draft.
 
-On smaller screens Home first reduces column widths. Wide compositions scroll horizontally when they exceed the usable width. Removing a widget changes the selected layout only. It stays accessible in Widget Library, including through the library’s right-click actions. Existing custom dashboard placement remains available in the Library. At first launch 4.0 also copies the first populated page of a custom dashboard into a **Previous Layout** Home preset.
+On smaller screens Home first reduces column widths. Wide compositions scroll horizontally when they exceed the usable width. An inactive Now Playing widget uses a smaller footprint. **Settings → Now Playing → Hide inactive Now Playing on Home** removes that footprint until there is a media session. Manage widget placement and sizes in **Settings → Homepage**.
 
 ## Install and build
 
@@ -39,12 +40,12 @@ Run `Scripts/build.sh` for a release build on the current architecture. Use the 
 
 | Feature | Use |
 | --- | --- |
-| Widget Library | Launch a widget from the icon grid. Switch pages to find more widgets. Right-click to add or remove a widget on Home or open its settings. |
-| Media | Automatically follows supported desktop playback. Use the same player for playback, seeking when supported, output routing, and recent tracks. Music can expose shuffle, repeat, favorites and lyrics through Automation. Import a track-specific LRC file when Lyrics is available. The local audio queue supports drag reordering. |
+| Widget settings | Enable and place widgets in **Settings → Widgets**. Use **Edit Home** to arrange and resize tiles. |
+| Media | Automatically follows supported desktop and authorized browser playback. Use the same player for playback, seeking when supported and output routing. Music can expose shuffle, repeat, favorites and lyrics through Automation. Import a track-specific LRC file when Lyrics is available. The local audio queue supports drag reordering. |
 | Clipboard | Capture text, images, rich text, links, colors, code and file references locally. Search, filter, star, tag, recopy or drag entries. Capture starts when enabled. Image entries use bounded thumbnails. |
-| Shelf | Drop files or links onto the notch or Shelf and drag them back out. Use the item context menu for Quick Look, Finder, sharing, copying, or removal. Clearing Shelf removes references. Pin folders from the **Tools** widget. |
+| Drop Box | Drop files or links onto the notch and drag them back out from the tray. Use the item context menu for Quick Look, Finder, sharing, copying, or removal. Clearing the tray removes references and preserves the original files. |
 | Calendar | Connect Calendar to browse events with a calendar filter, month indicators and event details. Choose a writable calendar when creating an event. Recognized meeting links support Join and a compact countdown. Open **Reminders** from the menu bar to filter lists, add items with due dates and complete or reopen them. |
-| Focus and Stay Awake | Run focus, break, long break and named timers. Save presets and see completed focus sessions and minutes. Keep the Mac from idle sleeping for a preset or custom time. Indefinite mode ends when stopped or when the app quits. |
+| Timer and Stay Awake | Set the timer with the minute ruler and press Start Timer. Use Timer Settings for optional presets, repeat behavior, named timers and completion feedback. Stay Awake offers preset, custom and indefinite durations. |
 | Notes and utilities | Create, search and pin local notes. The Scratchpad remains available. Use the hourly weather, camera with optional local snapshots, system stats, Apple Shortcuts and quick tools widgets. |
 | Settings | Adjust hover and collapse delays, pinning, outside click behavior, idle artwork and appearance, per-display placement and size, fullscreen Space behavior, compact activity preferences and Clipboard privacy. Advanced adds a global shortcut, lower-frequency polling, animation speed, configuration import and export, and diagnostics. |
 
@@ -52,7 +53,7 @@ The first automatic probe of a supported running desktop player can prompt for A
 
 ### Now Playing and local audio
 
-Dynamic Notch polls the running desktop apps through their macOS scripting interfaces. It follows a currently playing session, keeps a paused session until playback elsewhere takes precedence, and removes a session when its app closes. Settings → Media controls detection, artwork, the compact playback indicator and expansion. Use Settings → Permissions to retry Automation after changing access.
+Previous versions polled only Music, Spotify and VLC using AppleScript. A browser tab had no way to submit a session, so the last paused desktop session could stay visible while video was playing. Granting Automation to a desktop app could not add browser discovery. Version 4.1 feeds authorized browser playback into the same session model. The most recently activated playing session takes precedence. Position updates alone never change which session wins. Closing the tab or app clears the source, and expired browser reports are removed.
 
 | Media source | Capability | Verification |
 | --- | --- | --- |
@@ -60,11 +61,55 @@ Dynamic Notch polls the running desktop apps through their macOS scripting inter
 | Spotify desktop | Metadata, desktop-provided cover URL, play/pause, previous/next and seek with a duration | The existing desktop adapter is used by the automatic session selector. Switching passed with fixtures. Spotify desktop was unavailable for live testing. |
 | VLC desktop | Current item name, play/pause, previous/next and seek with a duration | AppleScript compiled against the installed VLC dictionary. Live playback remains unverified. |
 | Local audio | Artwork when found, playback, seek and editable upcoming queue | Tested with generated audio. Reordering preserved the active track and changed the next track that played. |
-| Safari, Chrome, Firefox, YouTube in a browser, Podcasts, TV, IINA | Outside the supported sources in this build | Browser playback scenario unsupported. |
+| Chrome on macOS | YouTube and YouTube Music via the bundled extension. The player shows title, creator and artwork when available, plus play/pause and seek where supported. | Live YouTube transport and live YouTube Music detection, metadata and artwork verified. |
+| Microsoft Edge on macOS | Same Chromium extension. Run Set Up Edge to register its native host. | Live playback unverified. |
+| Firefox on macOS | Bundled Firefox extension loaded temporarily. Repeat installation after restarting Firefox. | Live YouTube detection, artwork, pause, seek and resume verified. |
+| Safari on macOS | Optional YouTube and YouTube Music Automation adapter. Requires the Safari JavaScript from Apple Events developer setting and Safari Automation. | The compiled script, packaged reader, diagnostic states and session arbitration are covered by the 5.0 checks. See the 5.0 review for live results and limitations. |
+| Other browser sites, Podcasts, TV and IINA | Unsupported | No adapter in this build. |
 
-The public media interfaces used here do not provide a system-wide stream of other applications’ playback. Browser tabs and video sites need their own supported integration. The compact waveform indicates the playing state and does not sample the audio output. [How macOS notch apps read playback](https://www.notchstar.com/guides/how-notch-apps-read-now-playing/) · [Apple MediaPlayer](https://developer.apple.com/documentation/mediaplayer/)
+#### Browser setup
+
+1. Put the extracted **Dynamic Notch.app** in Applications and open **Settings → Now Playing**. Choose **Set Up Chrome**, **Set Up Edge**, or **Set Up Firefox**. Setup registers the local host for your macOS user and reveals the bundled extension folder. Run setup again if you move the app.
+2. In Chrome or Edge, open the Extensions page, enable **Developer mode**, choose **Load unpacked**, and select the revealed **Chromium** folder. In Firefox, open `about:debugging`, choose **This Firefox → Load Temporary Add-on**, and open `manifest.json` from the revealed **Firefox** folder. Firefox removes the temporary add-on on restart. [Chrome native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging) · [Edge native messaging](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging) · [Firefox native messaging](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Native_messaging) · [Firefox temporary add-ons](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
+3. Reload your YouTube tab and play something. Dynamic Notch switches automatically. To revoke sharing, remove the extension in the browser, or turn off **Accept the browser extension** in Dynamic Notch to stop accepting browser reports.
+
+**Safari setup**
+
+1. In **Safari → Settings → Advanced**, turn on **Show features for web developers**. In Safari’s Developer settings, enable **Allow JavaScript from Apple Events**. This setting also applies to other apps you’ve authorized to control Safari. [Apple Safari developer settings](https://developer.apple.com/documentation/safari-developer-tools/developer-settings)
+2. Open **Dynamic Notch → Settings → Now Playing**. Turn on **Read YouTube playback in Safari**, then click **Check Safari Connection**. This button requests macOS Automation consent. If you previously declined, open **System Settings → Privacy & Security → Automation** and allow Dynamic Notch to control Safari.
+3. Play a video on YouTube or a track on YouTube Music. Dynamic Notch shows the supported playing session automatically. The Safari section reports whether the tab is idle, unsupported, or blocked by a permission or script error. To revoke access, turn the Dynamic Notch setting off or revoke Automation in System Settings.
+
+Open **Settings → Now Playing → Media Diagnostics** to copy the Safari status, Apple Event code, and tab counts. macOS also records status changes under `local.cove.notch` in the `SafariMedia` log category. These diagnostics omit tab URLs, titles, account details and session IDs.
+
+#### Platform and privacy choices
+
+Apple’s public `MPNowPlayingInfoCenter` publishes the calling app’s playback details. It provides no documented, general-purpose feed of other apps’ playback. BoringNotch and the cited Atoll repository are GPLv3 projects that use private MediaRemote integration. The BSD-3-Clause `mediaremote-adapter` demonstrates access through an entitled system executable. That runtime dependency and macOS access restrictions make it unsuitable for this build. Dynamic Notch uses its own code with public browser integration and the apps’ existing Automation interfaces. A Safari Web Extension would require a signed, distributed containing app and explicit site consent. The local build uses Safari’s opt-in developer setting instead. [Apple MediaPlayer](https://developer.apple.com/documentation/mediaplayer/) · [BoringNotch](https://github.com/TheBoredTeam/boring.notch/) · [Atoll](https://github.com/Atoll-Labs/Atoll) · [mediaremote-adapter](https://github.com/ungive/mediaremote-adapter) · [Adapter license](https://raw.githubusercontent.com/ungive/mediaremote-adapter/master/LICENSE) · [Safari Web Extensions](https://developer.apple.com/documentation/safariservices/safari-web-extensions)
+
+The extension reads playback on YouTube and YouTube Music using Web Media Session, HTML media elements and site metadata. YouTube markup changes may require reader updates. The extension ignores private tabs and uses native messaging identified by its extension ID. The app accepts bounded messages through a user-owned Unix socket and does not store browser playback in Recent Tracks. Thumbnail requests go to YouTube image hosts without cookies or saved credentials. The compact waveform follows the reported playing state. [Web Media Session API](https://developer.mozilla.org/en-US/docs/Web/API/Media_Session_API) · [MediaSession](https://developer.mozilla.org/en-US/docs/Web/API/MediaSession) · [MediaMetadata](https://developer.mozilla.org/en-US/docs/Web/API/MediaMetadata)
 
 Open **Now Playing → ⋯ → Local Audio Queue** to add files, drag a handle to reorder, or use the row’s **Move Up** and **Move Down** actions. Reordering changes the upcoming tracks while the current track continues. Your local queue resumes paused after relaunch. Music and Spotify keep their upcoming queues in their respective desktop apps.
+
+#### 4.1 playback verification
+
+Browser tests ran on an Apple silicon Mac using isolated Chrome and Firefox profiles. They used the packaged extensions and native launchers with the production session model and a controlled desktop baseline. The live YouTube video supplied its real title, channel and artwork in both browsers. A live YouTube Music track in Chrome also supplied its real title, artist, artwork and seek capability. All 26 Swift tests passed. They covered the settings gate, capability flags, artwork URL restrictions, session arbitration and stale command handling. The extracted ZIP passed signature and architecture checks, and its notch window appeared on Apple silicon.
+
+| # | Scenario | Result |
+| --- | --- | --- |
+| 1 | Start Apple Music | **Unverified** with real Music playback. Desktop state discovery passed with a fixture. |
+| 2 | Pause Apple Music | **Unverified** with real Music playback. Paused desktop retention passed with a fixture. |
+| 3 | Play a YouTube video in Safari | **Unverified.** The Safari script compiled. Live testing requires the Safari developer setting and Automation consent. |
+| 4 | Video replaces paused Music | **Pass** in Chrome with live YouTube and a paused Music fixture. Safari remains unverified. |
+| 5 | Pause and resume the video | **Pass** on a live YouTube video in Chrome. Safari remains unverified. |
+| 6 | Seek within the video | **Pass** on live YouTube in Chrome. The paused player landed at 0:15. Safari remains unverified. |
+| 7 | Open another YouTube video | **Pass** in Chrome with two separate fixture videos and distinct session identities. Safari remains unverified. |
+| 8 | Close the browser tab | **Pass** in Chrome for live YouTube and for competing fixture tabs. Safari remains unverified. |
+| 9 | Repeat in Chrome | **Pass.** Live detection, artwork, play, pause, seek and tab closure. |
+| 10 | Repeat in Firefox | **Pass** for live detection, artwork, pause, seek and resume. A second-video switch and tab closure were unverified in Firefox. |
+| 11 | Play Spotify with automatic source selection | **Unverified** with the real desktop app. Source arbitration passed with desktop fixtures. |
+| 12 | Restart Dynamic Notch during playback | **Pass** for restarting the macOS media process while Chrome fixture playback continued. |
+| 13 | Session with missing artwork | **Pass** for a Chrome fixture. The session stayed active with nil artwork and working transport. |
+| 14 | Multiple simultaneous sessions | **Pass.** The second playing tab took focus once, and closing it restored the first. Tests also checked that competing reports did not steal focus. |
+| 15 | Denied Automation or browser permissions | **Pass** with browser permission disabled inside Dynamic Notch. Real macOS Automation denial remains unverified. |
 
 ### Reminders and Advanced settings
 
@@ -100,7 +145,6 @@ Use **Use Hook Feed** in the Agents widget to read the default feed. The adapter
 
 I reviewed the original 52-second recording in half-second samples and inspected the Dashboard, Clipboard, player, output and Agenda reference sections. The original build used a light gray lower surface, heavier card borders and a provider menu that took space from the player. The new build uses a black camera edge, a darker material body, a smaller dock and different heights for media, file drops and larger widgets. Following the first capture pass, the dashboard height and Focus layout were adjusted to keep their second row and timer controls visible.
 
-The before-and-after capture set is in `dist/Visual Review`. It uses the actual SwiftUI views in AppKit windows with fixture playback, sample files and clipboard entries, and unconnected permission states. It includes the built-in notch, simulated 1024 × 640 notchless layouts, the widget editor and settings. The reference lock-screen sequence is outside this desktop panel implementation. NotchNook’s GitHub page provides product information. BoringNotch and Atoll served as architectural references under GPL-3.0. The implementation uses existing Dynamic Notch code and platform APIs. [Droppy notch guide](https://getdroppy.app/docs/notch) · [NotchNook](https://getnotchnook.com/) · [Alcove](https://tryalcove.com/) · [BoringNotch](https://github.com/TheBoredTeam/boring.notch) · [Atoll](https://github.com/Atoll-Labs/Atoll) · [Apple NSScreen](https://developer.apple.com/documentation/appkit/nsscreen)
 
 - **Automated tests.** 19 tests passed. Coverage includes automatic session priority, pausing, loss of a source, local audio queue order, layout persistence, animation reversal, geometry on four display sizes, clipboard retention, Shelf batch ordering and Reminders using an in-memory backend.
 - **AppKit interaction.** The live controller passed hover opening, dock traversal, transparent-corner dismissal, rapid destination switching and keeping Shelf open with a valid drag target. A separate capture run rendered 96 intermediate frames across 32 rapid changes and verified the top-center anchor and final frame.
@@ -131,18 +175,58 @@ The final pass used actual SwiftUI views hosted in AppKit capture windows at the
 
 The references guided the wide live Home, taller icon library and centered navigation capsule. The notch reuses its existing black camera edge and glass surface. The Compact preset combines motion and agenda information with smaller secondary controls. Productivity expands to fit its month and timer, while a single tile fits the Minimal preset. [Droppy notch guide](https://getdroppy.app/docs/notch) · [NotchNook](https://getnotchnook.com/) · [Alcove](https://tryalcove.com/)
 
-The capture set in `dist/Home Review` shows Compact, Productivity, Minimal, a saved Custom layout, both library pages, the editor and the dock. The captures use fixture playback and calendar data in actual AppKit windows. The first visual review caught clipped Focus controls and a cramped editor. The second pass refined the Focus rail, expanded the editor workspace and made medium-width layouts adapt before switching to horizontal scrolling.
 
 - **Functional checks.** 23 tests passed, including layout persistence, migration, stacked widget sizing, reordering, removal and display geometry. The live AppKit controller checked resizing with layout changes and removal, camera-center anchoring, hover, dock traversal, Escape and Shelf drag retention.
 - **Manual checks.** Account-backed playback and EventKit permissions, physical drag gestures in the editor, physical external displays, and fullscreen Spaces need end-to-end verification with the user's applications and hardware.
 
+### 4.2 Focus timer
+
+Focus and Break use a horizontal minute ruler on Home and in the Focus widget. Scroll with a trackpad or wheel, drag the scale, click near a tick, or use the arrow keys. Ticks snap to one minute, with five-minute labels. The small Home tile keeps only the glance and start control. The Focus widget keeps the larger ruler beside Agenda and Shelf. A numeric duration field is available from the timer control when a session is stopped.
+
+Focus, short-break and long-break presets are saved separately. Sessions use a persisted deadline, so sleep and restart follow the **Continue timer after quitting** choice. The Focus settings also control automatic short or long breaks, a completion sound, notifications, compact countdown visibility and optional ruler haptics. An active timer appears in the compact notch beside playback. Completion briefly replaces that timer activity and then returns to playback.
+
+- **Automated verification.** `swift test` passes 32 tests. The ruler tests check minute snapping and marker alignment at four widths. Timer tests cover exact deadlines, pause, resume, reset, cancel, saved presets, restart and delayed wake. The existing suite also checks Home layout, media selection, compact activity priority and other state.
+- **AppKit interaction review.** The built SwiftUI panel was hosted in a native review window. It checked opening at the 25-minute default, ruler drag to 30, arrow-key adjustment to 31, click selection to 32, long-break centering, compact playback coexistence, completion and return to playback.
+- **Manual verification.** Physical trackpad inertia and wheel feel, haptic output, notification authorization and sound on the user's Mac still need a hands-on check. Synthetic event tests and the AppKit interaction review do not establish how those inputs feel on each device.
+
+### 4.2.3 app icon
+
+The app icon uses the supplied Dynamic Notch wordmark in `Assets/Dynamic Notch Icon.png`. `Scripts/MakeIcon.swift` renders it edge to edge at the macOS iconset sizes without adding a separate black frame.
+
+### 4.3 Settings
+
+Open Settings from the Dynamic Notch menu bar item, the notch contextual menu, or Command–Comma while Dynamic Notch has keyboard focus. One resizable window keeps its size and position. Homepage and Appearance show live previews, and changes apply to the notch as you edit.
+
+Advanced Settings can export and import preferences, display profiles, and widget layouts. System permissions and personal content are outside the export. Earlier Advanced Settings JSON files still import.
+
+### 4.4 Design and motion
+
+The expanded notch now fades from black at the camera to a neutral translucent surface. The window, corners, content and navigation capsule move together. Reduce Transparency, Increased Contrast and Classic Black use an opaque surface. The widget library has original squircle artwork, and Home and Now Playing share playback controls.
+
+The Focus ruler handles wheel events routed to a key notch window without an assigned event window. Timer work sleeps when there are no deadlines, desktop playback polling slows when the notch is collapsed, and YouTube pages without a media session stop their extension heartbeat.
+
+### 5.0 Home, materials and Safari
+
+Home measures its widgets and anchors to the actual display notch. The Compact and Productivity presets use smaller stacked utilities, divided columns and a two-button dock. The surface uses an opaque camera edge, a lighter lower material, and a solid-black mode. On macOS 26 and later, the floating dock uses native Liquid Glass. [Apple Liquid Glass documentation](https://developer.apple.com/documentation/SwiftUI/Applying-Liquid-Glass-to-custom-views)
+
+The previous Safari bridge reused the Chromium resource path and treated failed JavaScript evaluation like a tab without playback. The packaged 4.4.0 app contained the shared reader, so a missing file in that build was not established. Version 5.0 packages a dedicated Safari reader, checks selected Safari tabs first, and distinguishes consent, disabled JavaScript, unsupported pages, idle playback, and execution failures. Safari remains opt-in. A Safari Web Extension would use native messaging and the distribution signing appropriate to its containing app. [Apple Safari native messaging](https://developer.apple.com/documentation/safariservices/messaging-between-the-app-and-javascript-in-a-safari-web-extension) · [Apple Safari extension distribution](https://developer.apple.com/documentation/safariservices/distributing-your-safari-web-extension)
+
+
+### 5.1 Timer and compact activities
+
+Use the Timer on Home. Scroll, drag or use arrow keys to select a duration, then press **Start Timer**. A fresh setup starts at five minutes. Timer Settings contains saved durations, the optional focus and break presets, named timers, repeat behavior, and completion and restart preferences. Existing Focus tiles, presets and timer state migrate when you open the app.
+
+On a display with a hardware notch, compact activities keep its height and expand horizontally. Both the media scrubber and timer ruler use small keyboard indicators when operated from the keyboard. Pointer seeking previews the selected time and sends the seek when you release. The Drop Box tray measures its instructional and thumbnail areas before the window expands.
+
 ### Source map
 
 - `CoveApp.swift`, `NotchGeometry.swift`, `CoveState.swift`, `CoveViews.swift`, `NotchPreferences.swift` and `AdvancedPreferences.swift` coordinate the panel, routes, appearance and settings.
+- `Assets/Dynamic Notch Icon.png` is the app icon artwork. `Scripts/MakeIcon.swift` renders the iconset packaged by `Scripts/build.sh`.
 - `HomeLayout.swift`, `HomeView.swift` and `HomeEditor.swift` contain the saved layouts, widget compositions and live editor.
+- `FocusSession.swift`, `TimerBoard.swift`, `FocusRuler.swift` and `FocusTimerView.swift` implement the shared timer state, preserved presets, minute ruler and Timer window and Home controls.
 - `Dashboard.swift` contains widget definitions, icons, the library and its arrangement editor.
 - `ClipboardPanel.swift` and `WorkspaceTools.swift` contain the clipboard UI and local data.
-- `MediaStore.swift` handles automatic desktop session arbitration, playback commands, artwork caching and recent tracks. `MediaView.swift` renders the unified player. `LocalPlaybackQueue.swift` handles local files.
+- `MediaStore.swift` arbitrates desktop and browser sessions. `BrowserExtension`, `BrowserMedia.swift` and `SafariMedia.swift` handle browser discovery and transport. `MediaView.swift` renders the unified player. `LocalPlaybackQueue.swift` handles local files.
 - `ToolViews.swift`, `Utilities.swift`, `SystemTools.swift`, `CameraMirror.swift` and `Reminders.swift` contain widget views and platform integrations.
 - `NotchPreviews.swift` and `Tests/CoveTests` contain SwiftUI previews and state and persistence tests.
 

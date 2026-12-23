@@ -38,6 +38,8 @@ struct DisplayProfile: Codable, Equatable {
     var heightScale = 1.0
     var virtualOffset = 0.0
     var fullscreen = true
+    var virtualNotch: Bool?
+    var virtualPosition: VirtualNotchPosition?
 
     var valid: Bool {
         (0.9...1.28).contains(widthScale) && (0.95...1.28).contains(heightScale) && (-0.8...0.8).contains(virtualOffset)
@@ -60,9 +62,15 @@ struct NotchConfiguration: Codable, Equatable {
     var radius = 23.0
     var defaultDisplay = DisplayProfile()
     var displays: [String: DisplayProfile] = [:]
+    private var customization: NotchExperience?
+
+    var experience: NotchExperience {
+        get { customization ?? NotchExperience() }
+        set { customization = newValue }
+    }
 
     var isValid: Bool {
-        version == 1 && (0.6...1.5).contains(motion) && (3...30).contains(activityDuration) &&
+        version == 1 && experience.isValid && (0.6...1.5).contains(motion) && (3...30).contains(activityDuration) &&
             (18...32).contains(radius) && defaultDisplay.valid && displays.count <= 40 &&
             displays.allSatisfy { !$0.key.isEmpty && $0.key.utf8.count <= 128 && $0.value.valid }
     }
@@ -161,74 +169,9 @@ final class DashboardHotKey {
     }
 }
 
-struct AdvancedSettingsView: View {
-    @ObservedObject var settings: AdvancedPreferences
-    @State private var confirmsReset = false
-    @State private var message: String?
-    let diagnostics: () -> String
-
-    var body: some View {
-        Form {
-            Section("Keyboard and Performance") {
-                Picker("Open Dashboard shortcut", selection: $settings.options.shortcut) {
-                    ForEach(DashboardShortcut.allCases) { Text($0.title).tag($0) }
-                }
-                if let error = settings.shortcutError { Text(error).foregroundStyle(.secondary) }
-                Picker("Background polling", selection: $settings.options.polling) {
-                    ForEach(NotchPolling.allCases) { Text($0.rawValue).tag($0) }
-                }
-                Slider(value: $settings.options.motion, in: 0.6...1.5, step: 0.05) {
-                    Text("Animation speed  \(settings.options.motion.formatted(.number.precision(.fractionLength(2))))×")
-                }
-            }
-            Section("Configuration") {
-                HStack {
-                    Button("Import…", action: importFile)
-                    Button("Export…", action: exportFile)
-                    Spacer()
-                    Button("Reset Advanced Settings…") { confirmsReset = true }
-                }
-                if let message { Text(message).foregroundStyle(.secondary) }
-                Text("Configuration files contain these settings and display profiles.")
-                    .foregroundStyle(.secondary)
-            }
-            Section("Diagnostics") {
-                Text(diagnostics()).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                Button("Copy Diagnostics") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(diagnostics(), forType: .string)
-                }
-            }
-        }
-        .confirmationDialog("Reset advanced settings and display profiles?", isPresented: $confirmsReset) {
-            Button("Reset", role: .destructive) {
-                settings.options = NotchConfiguration()
-                message = "Advanced settings reset."
-            }
-        }
-    }
-
-    private func importFile() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.json]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try settings.importFile(url); message = "Settings imported." }
-        catch { message = error.localizedDescription }
-    }
-
-    private func exportFile() {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = "Dynamic Notch Settings.json"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try settings.exportFile(url); message = "Settings exported." }
-        catch { message = error.localizedDescription }
-    }
-}
-
 struct DisplayProfileSettings: View {
     @ObservedObject var settings: AdvancedPreferences
-    let displays: [(String, String)]
+    let displays: [SettingsDisplay]
     @State private var profileID = ""
 
     private var profile: Binding<DisplayProfile> {
@@ -242,12 +185,31 @@ struct DisplayProfileSettings: View {
         Section("Display profile") {
             Picker("Edit profile", selection: $profileID) {
                 Text("Default").tag("")
-                ForEach(displays, id: \.0) { Text($0.1).tag($0.0) }
+                ForEach(displays) { Text($0.name).tag($0.id) }
             }
             Toggle("Show in fullscreen Spaces", isOn: profile.fullscreen)
-            Slider(value: profile.virtualOffset, in: -0.8...0.8) { Text("Virtual notch position") }
-            Slider(value: profile.widthScale, in: 0.9...1.28) { Text("Expanded width") }
-            Slider(value: profile.heightScale, in: 0.95...1.28) { Text("Expanded height") }
+            if displays.first(where: { $0.id == profileID })?.hasCameraNotch != true {
+                Toggle("Show virtual notch", isOn: Binding(
+                    get: { profile.wrappedValue.virtualNotch ?? true },
+                    set: { profile.wrappedValue.virtualNotch = $0 }))
+                Picker("Menu bar placement", selection: Binding(
+                    get: { profile.wrappedValue.virtualPosition ?? .belowMenuBar },
+                    set: { profile.wrappedValue.virtualPosition = $0 })) {
+                    ForEach(VirtualNotchPosition.allCases) { Text($0.rawValue).tag($0) }
+                }
+                Slider(value: profile.virtualOffset, in: -0.8...0.8, step: 0.05) {
+                    Text("Horizontal position")
+                } minimumValueLabel: {
+                    Text("Left")
+                } maximumValueLabel: {
+                    Text("Right")
+                }
+                Button("Center Virtual Notch") { profile.wrappedValue.virtualOffset = 0 }
+            }
+            if !profileID.isEmpty {
+                Slider(value: profile.widthScale, in: 0.9...1.28, step: 0.01) { Text("Expanded width") }
+                Slider(value: profile.heightScale, in: 0.95...1.28, step: 0.01) { Text("Expanded height") }
+            }
             if !profileID.isEmpty, settings.options.displays[profileID] != nil {
                 Button("Use Default Profile") { settings.options.displays.removeValue(forKey: profileID) }
             }

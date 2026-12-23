@@ -4,12 +4,12 @@ import UniformTypeIdentifiers
 
 enum NotchDesign {
     static let panel = Color(red: 0.047, green: 0.047, blue: 0.055)
-    static let card = Color(red: 0.102, green: 0.102, blue: 0.114).opacity(0.78)
+    static let card = Color(red: 0.10, green: 0.10, blue: 0.115).opacity(0.72)
     static let cardRadius: CGFloat = 15
     static let inset: CGFloat = 14
     static let widgetSpacing: CGFloat = 8
-    static let routeMotion = Animation.easeInOut(duration: 0.20)
-    static let selection = Animation.spring(response: 0.27, dampingFraction: 0.86)
+    static let routeMotion = NotchMotion.route
+    static let selection = NotchMotion.selection
 }
 
 let ink = NotchDesign.panel
@@ -27,28 +27,47 @@ struct CoveRoot: View {
     let layout: DisplayLayout
     let open: () -> Void
     let close: () -> Void
+    var navigate: ((NotchPage) -> Void)?
     var editDashboard: () -> Void = {}
     var editLibrary: () -> Void = {}
     var settings: () -> Void = {}
     var widgetSettings: (DashboardWidget) -> Void = { _ in }
     var immersive: () -> Void = {}
-    @AppStorage("Notch.mediaArtwork") private var showsArtwork = true
+    @AppStorage("Notch.mediaArtwork") private var playerArtwork = true
+    @AppStorage("Notch.compactMediaArtwork") private var compactArtwork: Bool?
+    private var showsArtwork: Bool { compactArtwork ?? playerArtwork }
     @AppStorage("Notch.mediaIndicator") private var showsIndicator = true
     @AppStorage("Notch.idleMark") private var idleMark = false
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var destinationID: String { state.widget?.rawValue ?? state.tab.rawValue }
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.notchMotionReduced) private var reduceMotion
+    @State private var dropPreview: DropPreview?
+    @State private var retainPreviewRow = false
+    private struct DropPreview {
+        let wasExpanded: Bool
+        let page: NotchPage
+        let detail: DashboardWidget?
+    }
+    private var animationReduced: Bool { reduceMotion || state.experience.reduceMotion }
+    private var destinationID: String { state.homeDetail?.rawValue ?? (state.page == .home ? "Home" : "Drop Box") }
 
     var body: some View {
         GeometryReader { geometry in
-            let shape = CoveSilhouette(capHeight: layout.capHeight, notched: layout.notchWidth != nil, radius: layout.radius)
-            let target = state.frame(in: layout, presentation: .expanded(state.tab, state.widget))
+            let target = state.frame(in: layout, presentation: state.expandedPresentation)
             let chrome = NotchChrome(bounds: CGRect(origin: .zero, size: geometry.size),
-                                     compactHeight: layout.compactSize.height, expandedHeight: target.height)
-            let destinationWidth = target.width - 2 * contentInset
-            let contentHeight = max(1, target.height - layout.capHeight - NotchChrome.dockReserve - 11)
-            let canInteract = state.expanded && chrome.contentReveal > 0.46
-            let dock = chrome.dock(width: NotchDock.width(for: state.visibleTabs.count + 1))
+                                     compactHeight: layout.compactSize.height, expandedHeight: target.height,
+                                     previewHeight: state.expanded ? 0 : NotchInteraction.previewHeight)
+            let shape = CoveSilhouette(capHeight: layout.capHeight, notched: layout.notchWidth != nil,
+                                       radius: layout.radius, expansion: chrome.reveal)
+            let top = layout.capHeight + (state.homeDetail != nil ? 0 : isHome ? 3 : 4)
+            let content = CGSize(width: max(1, target.width - 2 * contentInset),
+                                 height: max(1, target.height - top - NotchChrome.dockReserve - 7))
+            let scale = chrome.contentFit(size: content, inset: contentInset, top: top, bottom: 7)
+            // AppKit text and scroll views need an invertible transform even while hidden.
+            let visibleScale = animationReduced ? 1 : max(0.05, scale)
+            let canInteract = state.expanded && chrome.contentReveal > 0.75 && scale > 0.81
+            let trayIsReceiving = state.expanded && state.page == .dropBox && chrome.contentReveal > 0.20
+            let dock = chrome.dock(width: NotchDock.width)
 
             ZStack(alignment: .top) {
                 ZStack(alignment: .top) {
@@ -56,16 +75,16 @@ struct CoveRoot: View {
                     if state.expanded || chrome.reveal > 0.001 {
                         ZStack(alignment: .top) {
                             panelContent
-                                .frame(width: max(1, destinationWidth), height: contentHeight, alignment: .top)
+                                .frame(width: content.width, height: content.height, alignment: .top)
                                 .id(destinationID)
                                 .transition(.opacity)
                         }
-                        .frame(width: max(1, destinationWidth), height: contentHeight, alignment: .top)
-                        .offset(y: reduceMotion ? 0 : (1 - chrome.contentReveal) * -5)
-                        .position(x: chrome.surface.midX, y: layout.capHeight + 4 + contentHeight / 2)
-                        .animation(reduceMotion ? nil : NotchDesign.routeMotion, value: destinationID)
+                        .frame(width: content.width, height: content.height, alignment: .top)
+                        .scaleEffect(visibleScale, anchor: .top)
+                        .position(x: chrome.surface.midX, y: top + content.height / 2)
+                        .animation(animationReduced ? nil : NotchDesign.routeMotion, value: destinationID)
                         .opacity(chrome.contentReveal)
-                        .allowsHitTesting(canInteract)
+                        .allowsHitTesting(canInteract || trayIsReceiving)
                         .accessibilityHidden(!canInteract)
                     }
                 }
@@ -74,56 +93,106 @@ struct CoveRoot: View {
                 .position(x: chrome.surface.midX, y: chrome.surface.midY)
 
                 if state.expanded || chrome.dockReveal > 0.001 {
-                    NotchDock(state: state, settings: settings)
+                    NotchDock(state: state, navigate: showPage)
                         .position(x: dock.midX, y: dock.midY)
                         .opacity(chrome.dockReveal)
                         .allowsHitTesting(state.expanded && chrome.dockReveal > 0.45)
                         .accessibilityHidden(!state.expanded || chrome.dockReveal < 0.45)
                 }
-                cap(width: min(geometry.size.width, layout.compactSize.width),
-                    height: min(geometry.size.height, state.expanded ? layout.capHeight : layout.compactSize.height),
-                    contentOpacity: (1 - chrome.reveal) * capReveal(at: geometry.size.width))
+                let capHeight = min(geometry.size.height, state.expanded ? layout.capHeight : layout.compactSize.height)
+                let reveal = NotchChrome.ease((geometry.size.height - capHeight) / NotchInteraction.previewHeight)
+                let peek = state.compactActivity == .playback && (state.compactMediaPreview || retainPreviewRow)
+                    ? reveal * max(0, 1 - 4 * chrome.reveal) : 0
+                cap(width: min(geometry.size.width, state.compactActivity.isIdle ? layout.idleSize.width : liveCapWidth), height: capHeight,
+                    previewReveal: peek, contentOpacity: (1 - chrome.reveal) * capReveal(at: geometry.size.width),
+                    showsContent: chrome.reveal < 0.96)
+                if state.expanded {
+                    IconAction("Settings", icon: "gearshape", diameter: 22, action: settings)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                        .padding(.top, 4).padding(.trailing, 14)
+                        .opacity(chrome.contentReveal)
+                        .allowsHitTesting(canInteract)
+                        .accessibilityHidden(!canInteract)
+                }
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
             .clipped()
         }
         .preferredColorScheme(.dark)
         .foregroundStyle(paper)
-        .onExitCommand(perform: close)
+        .environment(\.reduceNotchMotion, state.experience.reduceMotion)
+        .environment(\.notchIsClosing, !state.expanded)
+        .onExitCommand {
+            if NotchInteraction.flag("Notch.dismissEscape", in: state.defaults) { close() }
+        }
+        .task(id: state.compactMediaPreview) {
+            if state.compactMediaPreview {
+                retainPreviewRow = true
+            } else if retainPreviewRow {
+                do { try await Task.sleep(for: .seconds(NotchMotion.maximumSpringTime / state.advanced.options.motion)) }
+                catch { return }
+                retainPreviewRow = false
+            }
+        }
+        .onChange(of: media.track?.playing) { _, _ in
+            NotchPerformance.signpost.emitEvent("Playback view updated")
+        }
         .onChange(of: state.expanded) { _, expanded in
             if expanded { state.agenda.reload() }
+        }
+        .onChange(of: state.dropAcceptance) { _, _ in dropPreview = nil }
+        .onChange(of: state.page) { _, page in if page != .dropBox { dropPreview = nil } }
+        .task(id: state.fileDragTargeted || state.shelfDropTargeted) {
+            guard !state.fileDragTargeted, !state.shelfDropTargeted, dropPreview != nil else { return }
+            do { try await Task.sleep(for: .milliseconds(290)) } catch { return }
+            guard let preview = dropPreview, state.page == .dropBox else { return }
+            dropPreview = nil
+            state.showPage(preview.page)
+            if let detail = preview.detail { state.showCalendarDetail(detail) }
+            if !preview.wasExpanded { close() }
         }
     }
 
     private func capReveal(at width: CGFloat) -> CGFloat {
         if state.compactActivity.isIdle { return 1 }
-        return NotchChrome.ease((width - layout.idleSize.width) / max(1, (layout.compactSize.width - layout.idleSize.width) * 0.70))
+        return NotchChrome.ease((width - layout.idleSize.width) / max(1, (liveCapWidth - layout.idleSize.width) * 0.70))
     }
 
-    private var contentInset: CGFloat { NotchDesign.inset + (layout.notchWidth == nil ? 0 : 2) }
+    private var liveCapWidth: CGFloat { layout.compactSize(for: state.compactActivity, longTimer: state.compactTimerLong).width }
+
+    private var isHome: Bool { state.page == .home && state.homeDetail == nil }
+    private var contentInset: CGFloat {
+        if isHome { return layout.notchWidth == nil ? 12 : 13 }
+        return NotchDesign.inset + (layout.notchWidth == nil ? 0 : 2)
+    }
 
     private func background(shape: CoveSilhouette, reveal: Double) -> some View {
-        ZStack {
-            if reduceTransparency || state.classicAppearance {
+        GeometryReader { geometry in
+            let blackDepth = min(1, layout.capHeight / max(1, geometry.size.height))
+            let solid = reduceTransparency || contrast == .increased || state.classicAppearance
+            let light = state.experience.appearance == .light ||
+                (state.experience.appearance == .system &&
+                 NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua)
+            let tint = light ? Color(white: 0.095) : NotchDesign.panel
+            let amount = solid ? 0 : state.experience.transparency * reveal
+
+            if amount <= 0.002 {
                 Color.black
             } else {
-                Color.black
-                if reveal > 0.001 {
-                    ZStack {
-                        NotchMaterial(silhouette: shape)
-                        GeometryReader { geometry in
-                            let blackDepth = min(1, layout.capHeight / max(1, geometry.size.height))
-                            let media = state.tab == .media
-                            LinearGradient(stops: [
-                                .init(color: .black, location: 0),
-                                .init(color: .black, location: blackDepth),
-                                .init(color: .black.opacity(0.96), location: min(1, blackDepth + 0.14)),
-                                .init(color: NotchDesign.panel.opacity(media ? 0.95 : 0.88), location: min(1, max(0.7, blackDepth + 0.14))),
-                                .init(color: NotchDesign.panel.opacity(media ? 0.84 : 0.66), location: 1)
-                            ], startPoint: .top, endPoint: .bottom)
-                        }
+                ZStack {
+                    if state.experience.glass {
+                        NotchMaterial(silhouette: shape, strength: amount, light: light)
                     }
-                    .opacity(reveal)
+                    LinearGradient(stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black, location: blackDepth),
+                        .init(color: .black.opacity(1 - amount * 0.15), location: blackDepth + (1 - blackDepth) * 0.34),
+                        .init(color: tint.opacity(1 - amount * 0.74), location: blackDepth + (1 - blackDepth) * 0.74),
+                        .init(color: tint.opacity(max(0, 1 - amount * 1.15)), location: 1)
+                    ], startPoint: .top, endPoint: .bottom)
+
+                    shape.stroke(LinearGradient(colors: [.clear, .clear, .white.opacity(amount * 0.14)],
+                                                startPoint: .top, endPoint: .bottom), lineWidth: 0.75)
                 }
             }
         }
@@ -131,54 +200,102 @@ struct CoveRoot: View {
         .accessibilityHidden(true)
     }
 
-    private func cap(width: CGFloat, height: CGFloat, contentOpacity: Double) -> some View {
+    private func cap(width: CGFloat, height: CGFloat, previewReveal: CGFloat,
+                     contentOpacity: Double, showsContent: Bool) -> some View {
         let cameraWidth = layout.notchWidth ?? 0
-        let sideWidth = max(0, (width - cameraWidth) / 2)
+        let sideWidth = 2 * NotchInteraction.artworkCenter(in: width, cameraWidth: cameraWidth)
         return Button {
-            guard state.advanced.options.openOnClick, !state.expanded else { return }
-            state.openCapDestination(preferMedia: true)
+            guard !state.expanded else { return }
+            state.showPage(.home)
             open()
         } label: {
-            HStack(spacing: 0) {
-                leadingActivity.frame(width: sideWidth)
-                Color.clear.frame(width: cameraWidth)
-                trailingActivity.frame(width: sideWidth)
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    if showsContent {
+                        leadingActivity.frame(width: sideWidth)
+                        Color.clear.frame(width: cameraWidth)
+                        trailingActivity.frame(width: sideWidth)
+                    } else {
+                        Color.clear
+                    }
+                }
+                .frame(width: width, height: height)
+                .opacity(contentOpacity)
+                if previewReveal > 0, let metadata = state.compactMetadata {
+                    compactTrackRow(title: metadata.title, artist: metadata.artist, width: width)
+                        .frame(height: NotchInteraction.previewHeight - 4)
+                        .opacity(previewReveal)
+                        .offset(y: animationReduced ? 0 : (1 - previewReveal) * -3)
+                        .frame(height: previewReveal * NotchInteraction.previewHeight, alignment: .top)
+                        .clipped()
+                }
             }
-            .frame(width: width, height: height)
-            .opacity(contentOpacity)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(capLabel)
         .accessibilityHidden(state.expanded)
-        .help(capLabel)
         .contextMenu {
-            Toggle("Use Classic Black", isOn: $state.classicAppearance)
-            Toggle("Show Optional Workspace", isOn: $state.workspaceEnabled)
-            Button("Choose Idle Artwork…", action: state.selectIdleArt)
-            if state.idleArt != nil { Button("Clear Idle Artwork", action: state.clearIdleArt) }
-            Divider()
-            Button("Reset Tab Order", action: state.resetTabOrder)
+            Button("Settings…", action: settings)
+            Button("Edit Home…", action: editDashboard)
         }
         .onDrop(of: [.fileURL, .url], isTargeted: $state.fileDragTargeted) { providers in
-            guard state.acceptFiles(providers) else { return false }
-            state.tab = .shelf
+            guard state.widgetIsEnabled(.shelf), state.experience.shelfOpensOnDrag,
+                  state.acceptFiles(providers) else { return false }
+            state.showPage(.dropBox)
             open()
             return true
         }
         .onChange(of: state.fileDragTargeted) { _, targeted in
             guard targeted else { return }
-            state.tab = .shelf
+            guard state.widgetIsEnabled(.shelf), state.experience.shelfOpensOnDrag else {
+                state.fileDragTargeted = false
+                return
+            }
+            if dropPreview == nil && (!state.expanded || state.page != .dropBox) {
+                dropPreview = DropPreview(wasExpanded: state.expanded, page: state.page, detail: state.homeDetail)
+            }
+            state.showPage(.dropBox)
             open()
         }
     }
 
+    private func compactTrackRow(title: String, artist: String, width: CGFloat) -> some View {
+        let artistTextWidth = (artist as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11)]).width
+        let artistWidth = min(width * 0.40, ceil(artistTextWidth) + 19)
+        return HStack(spacing: 8) {
+            Label(title, systemImage: "music.note")
+                .fontWeight(.semibold)
+                .foregroundStyle(paper)
+                .layoutPriority(1)
+            if !artist.isEmpty {
+                Circle().fill(.white.opacity(0.28)).frame(width: 2, height: 2)
+                HStack(spacing: 5) {
+                    Image(systemName: "person.fill").frame(width: 11)
+                    Text(artist)
+                }
+                .foregroundStyle(muted)
+                .frame(width: artistWidth, alignment: .leading)
+            }
+        }
+        .font(.system(size: 11))
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .padding(.horizontal, 15)
+        .frame(width: width)
+        .accessibilityHidden(true)
+    }
+
     private var capLabel: String {
         switch state.compactActivity {
-        case .playback: localPlayback.playing ? localPlayback.current?.title ?? "Open player" : media.track?.title ?? "Open player"
-        case .fileDrop: "Open File Shelf"
+        case .playback:
+            state.compactMetadata.map { [$0.title, $0.artist, "Open Home"].filter { !$0.isEmpty }.joined(separator: ", ") }
+                ?? "Open Home"
+        case .fileDrop: "Open Drop Box"
         case .meeting: "Open upcoming meeting"
-        case .focus, .namedTimer, .completed: "Open focus and timers"
+        case .focus, .focusPlayback: "\(state.mode.title), \(state.remaining / 60) minutes \(state.remaining % 60) seconds remaining"
+        case .completed, .completedPlayback: NotchInteraction.completionLabel
+        case .namedTimer: "Open focus and timers"
         default: "Open Dynamic Notch"
         }
     }
@@ -187,18 +304,26 @@ struct CoveRoot: View {
         switch state.compactActivity {
         case .playback:
             if showsArtwork {
-                NotchArtwork(image: localPlayback.playing || !media.live ? localPlayback.artwork : media.artwork,
-                             size: 23, radius: 6).accessibilityHidden(true)
+                NotchArtwork(image: state.compactUsesLocalPlayback ? localPlayback.artwork : media.artwork,
+                             size: NotchInteraction.artworkSize, radius: 6)
+                    .offset(x: animationReduced ? 0 : state.compactTransportFeedback.map { $0 == .previous ? -2 : 2 } ?? 0)
+                    .animation(animationReduced ? nil : NotchMotion.selection, value: state.compactTransportFeedback)
+                    .accessibilityHidden(true)
             }
         case .fileDrop: activityIcon("tray.and.arrow.down.fill", color: accent)
         case .battery: activityIcon(state.batteryGlance?.externalPower == true ? "bolt.fill" : "battery.25percent",
                                    color: state.batteryGlance?.externalPower == true ? .green : peach)
-        case .focus, .namedTimer: activityIcon("timer", color: peach)
+        case .focus, .namedTimer: activityIcon("timer", color: FocusMode.timerTint)
+        case .completed, .completedPlayback: FocusCompletionGlyph()
+        case .focusPlayback:
+            HStack(spacing: 4) {
+                activityIcon("timer", color: FocusMode.timerTint)
+                if showsIndicator { PlaybackMark(playing: state.playbackIsLive, color: FocusMode.timerTint, compact: true) }
+            }
         case .meeting: activityIcon("video.fill", color: accent)
-        case .completed: activityIcon("checkmark.circle.fill", color: peach)
         case .idleDecoration:
             if let item = state.idleArt {
-                IdleNotchArt(url: item.url, animates: !reduceMotion).frame(width: 22, height: 22)
+                IdleNotchArt(url: item.url, animates: !animationReduced).frame(width: 22, height: 22)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
             } else if idleMark { activityIcon("waveform.path", color: accent) }
         case .otherwise: Color.clear
@@ -209,18 +334,30 @@ struct CoveRoot: View {
         switch state.compactActivity {
         case .playback:
             if showsIndicator {
-                let tint = state.advanced.options.artworkTint && !localPlayback.playing
+                let tint = state.advanced.options.artworkTint && !state.compactUsesLocalPlayback
                     ? media.artworkAccent.map(Color.init(nsColor:)) ?? accent : accent
-                PlaybackMark(playing: state.playbackIsLive, color: tint)
+                ZStack {
+                    if let feedback = state.compactTransportFeedback {
+                        activityIcon(feedback == .previous ? "backward.fill" : "forward.fill", color: tint)
+                            .transition(.opacity)
+                    } else {
+                        PlaybackMark(playing: state.playbackIsLive, color: tint, compact: true)
+                            .transition(.opacity)
+                    }
+                }
+                .animation(animationReduced ? nil : NotchMotion.hover, value: state.compactTransportFeedback)
             }
         case .fileDrop: activityIcon("arrow.down", color: accent)
         case .battery:
             if let battery = state.batteryGlance { activityText("\(battery.percent)%") }
-        case .focus: activityText(state.timeText)
+        case .focus, .focusPlayback:
+            activityText(state.timeText, color: FocusMode.timerTint)
+                .contentTransition(reduceMotion ? .identity : .numericText(value: Double(state.remaining)))
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: state.remaining)
         case .namedTimer:
             if let deadline = state.timerBoard.nextDeadline {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
-                    activityText(TimerBoardStore.display(max(0, Int(ceil(deadline.timeIntervalSince(context.date))))))
+                    activityText(TimerBoardStore.display(max(0, Int(ceil(deadline.timeIntervalSince(context.date))))), color: FocusMode.timerTint)
                 }
             }
         case .meeting:
@@ -229,7 +366,11 @@ struct CoveRoot: View {
                     activityText("\(max(0, Int(ceil(event.start.timeIntervalSince(context.date) / 60))))m")
                 }
             }
-        case .completed, .idleDecoration, .otherwise: Color.clear
+        case .completed, .completedPlayback:
+            Text(NotchInteraction.completionLabel)
+                .font(.system(size: 10, weight: .semibold)).lineLimit(1)
+                .foregroundStyle(FocusMode.timerTint)
+        case .idleDecoration, .otherwise: Color.clear
         }
     }
 
@@ -237,55 +378,32 @@ struct CoveRoot: View {
         Image(systemName: name).font(.system(size: 13, weight: .semibold)).foregroundStyle(color)
     }
 
-    private func activityText(_ text: String) -> some View {
-        Text(text).font(.system(size: 10, weight: .semibold, design: .monospaced)).foregroundStyle(peach)
+    private func activityText(_ text: String, color: Color = peach) -> some View {
+        Text(text).font(.system(size: 10, weight: .semibold, design: .monospaced)).foregroundStyle(color)
+    }
+
+    private func showPage(_ page: NotchPage) {
+        if let navigate { navigate(page) }
+        else { state.showPage(page) }
     }
 
     @ViewBuilder private var panelContent: some View {
-        switch state.tab {
-        case .today:
-            if let widget = state.widget {
-                VStack(spacing: 7) {
-                    HStack(spacing: 7) {
-                        IconAction("Back to Widget Library", icon: "chevron.left") { state.tab = .library }
-                        Text(widget.title).font(.system(size: 14, weight: .semibold))
-                        Spacer()
-                    }
-                    widgetContent(widget)
+        switch state.page {
+        case .home:
+            if let context = state.homeDetail {
+                AgendaView(agenda: state.agenda, title: context == .month ? "Calendar" : "Agenda",
+                           goBack: { showPage(.home) })
+            } else {
+                HomeView(state: state, edit: editDashboard, settings: settings, immersive: immersive)
+            }
+        case .dropBox:
+            if state.widgetIsEnabled(.shelf) { ShelfView(state: state) }
+            else {
+                VStack(spacing: 8) {
+                    PanelHeader(tab: .shelf) { EmptyView() }
+                    Button("Enable Drop Box in Settings…") { widgetSettings(.shelf) }.buttonStyle(.borderless)
                 }
-            } else { HomeView(state: state, edit: editDashboard) }
-        case .library: DashboardView(state: state, edit: editDashboard, editLibrary: editLibrary, settings: widgetSettings)
-        case .shelf: ShelfView(state: state)
-        case .agenda: AgendaView(agenda: state.agenda)
-        case .media: mediaPanel
-        case .system: SystemView(weather: state.weather, expanded: state.expanded)
-        case .workspace: WorkspaceView(store: state.workspace)
-        case .clipboard: ClipboardPanel(store: state.workspace)
-        }
-    }
-
-    private var mediaPanel: some View {
-        MediaView(media: media, queue: state.localQueue,
-                  preferences: state.advanced, section: $state.mediaSection, immersive: immersive)
-    }
-
-    @ViewBuilder private func widgetContent(_ widget: DashboardWidget) -> some View {
-        switch widget {
-        case .weather: NotchWeatherView(store: state.weather)
-        case .notes: QuickNotes(store: state.workspace)
-        case .focus: TodayView(state: state, agenda: state.agenda)
-        case .camera: CameraMirror(expanded: state.expanded)
-        case .shortcuts: ShortcutsView()
-        case .awake: StayAwakeView(store: state.awake)
-        case .agents: AgentStatusView()
-        case .tools: QuickToolsView()
-        case .reminders: RemindersPanel(store: state.reminders)
-        case .system: SystemView(weather: state.weather, expanded: state.expanded)
-        case .media: mediaPanel
-        case .agenda, .month: AgendaView(agenda: state.agenda)
-        case .timer: TimerBoard(store: state.timerBoard)
-        case .shelf: ShelfView(state: state)
-        case .clipboard: ClipboardPanel(store: state.workspace)
+            }
         }
     }
 
@@ -293,74 +411,70 @@ struct CoveRoot: View {
 
 struct NotchDock: View {
     @ObservedObject var state: CoveState
-    var settings: () -> Void
+    var navigate: ((NotchPage) -> Void)?
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.notchMotionReduced) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     @Namespace private var selection
 
-    static func width(for count: Int) -> CGFloat {
-        CGFloat(count * 26 + max(0, count - 1) * 2 + 8)
+    enum Destination: CaseIterable, Identifiable {
+        case home, dropBox
+        var id: Self { self }
+        var title: String { self == .home ? "Home" : "Drop Box" }
+        var symbol: String { self == .home ? "house.fill" : "tray.fill" }
     }
+
+    static let width: CGFloat = 82
+    private var selected: Destination { state.page == .dropBox ? .dropBox : .home }
 
     var body: some View {
         Group {
-            if #available(macOS 26, *), !reduceTransparency, !state.classicAppearance {
+            if #available(macOS 26, *), !opaque, state.experience.glass {
                 buttons
-                    .background(.black.opacity(0.26), in: Capsule())
-                    .glassEffect(.regular.tint(.black.opacity(0.52)), in: .capsule)
+                    .background(.black.opacity(0.12), in: Capsule())
+                    .glassEffect(.regular.tint(.black.opacity(0.27)), in: .capsule)
             } else {
                 buttons
-                    .background(.black.opacity(reduceTransparency || state.classicAppearance ? 0.96 : 0.76), in: Capsule())
-                    .overlay { Capsule().strokeBorder(.white.opacity(0.08)).allowsHitTesting(false) }
+                    .background(.black.opacity(opaque ? 1 : 0.75), in: Capsule())
+                    .overlay { Capsule().strokeBorder(.white.opacity(contrast == .increased ? 0.30 : 0.085)).allowsHitTesting(false) }
             }
         }
-        .animation(reduceMotion ? nil : NotchDesign.selection, value: state.tab)
+        .clipShape(Capsule())
+        .animation(reduceMotion ? nil : NotchMotion.selection, value: selected)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Notch navigation")
     }
+
+    private var opaque: Bool { reduceTransparency || contrast == .increased || state.classicAppearance }
 
     private var buttons: some View {
         HStack(spacing: 2) {
-            ForEach(state.visibleTabs) { tab in
-                let selectedTab = state.tab == .today && state.widget != nil || !state.visibleTabs.contains(state.tab)
-                    ? .library : state.tab
-                let selected = selectedTab == tab
-                let title = tab == .today ? "Home" : tab.rawValue
+            ForEach(Destination.allCases) { destination in
+                let active = destination == selected
                 Button {
-                    if tab == .today { state.openWidget(nil) } else { state.tab = tab }
+                    let page: NotchPage = destination == .home ? .home : .dropBox
+                    if let navigate { navigate(page) }
+                    else { state.showPage(page) }
                 } label: {
-                    Image(systemName: tab.icon)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(selected ? paper : muted)
-                        .frame(width: 26, height: 23)
+                    Image(systemName: destination.symbol)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(active ? paper : paper.opacity(0.61))
+                        .frame(width: 35, height: 23)
                         .background {
-                            if selected {
-                                Capsule().fill(.white.opacity(0.15))
+                            if active {
+                                Capsule().fill(.white.opacity(0.14))
                                     .matchedGeometryEffect(id: "selection", in: selection)
                             }
                         }
                         .contentShape(Capsule())
                 }
-                .buttonStyle(NotchButtonStyle(radius: 12))
-                .help(title)
-                .accessibilityLabel(title)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .contextMenu {
-                    Button("Move Left") { state.moveTab(tab, by: -1) }
-                        .disabled(state.visibleTabs.first == tab)
-                    Button("Move Right") { state.moveTab(tab, by: 1) }
-                        .disabled(state.visibleTabs.last == tab)
-                }
+                .buttonStyle(NotchButtonStyle(radius: 11))
+                .help(destination.title)
+                .accessibilityLabel(destination.title)
+                .accessibilityAddTraits(active ? .isSelected : [])
             }
-            Button(action: settings) {
-                Image(systemName: "gearshape").font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(muted).frame(width: 26, height: 23)
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(NotchButtonStyle(radius: 12))
-            .help("Settings")
-            .accessibilityLabel("Settings")
         }
-        .padding(.horizontal, 4)
-        .frame(height: NotchChrome.dockHeight)
+        .frame(width: Self.width, height: NotchChrome.dockHeight)
     }
 }
 
@@ -377,7 +491,7 @@ struct NotchButtonStyle: ButtonStyle {
         let radius: CGFloat
         @State private var hovering = false
         @Environment(\.isEnabled) private var enabled
-        @Environment(\.accessibilityReduceMotion) private var reducedMotion
+        @Environment(\.notchMotionReduced) private var reducedMotion
 
         var body: some View {
             label
@@ -385,8 +499,8 @@ struct NotchButtonStyle: ButtonStyle {
                 .opacity(enabled ? (pressed ? 0.78 : 1) : 0.46)
                 .scaleEffect(enabled && pressed && !reducedMotion ? 0.96 : 1)
                 .onHover { hovering = $0 }
-                .animation(reducedMotion ? nil : .easeOut(duration: 0.12), value: hovering)
-                .animation(reducedMotion ? nil : .easeOut(duration: 0.1), value: pressed)
+                .animation(reducedMotion ? nil : NotchMotion.hover, value: hovering)
+                .animation(reducedMotion ? nil : NotchMotion.press, value: pressed)
         }
     }
 }
@@ -416,11 +530,13 @@ private struct IdleNotchArt: NSViewRepresentable {
 
 private struct NotchMaterial: NSViewRepresentable {
     let silhouette: CoveSilhouette
+    let strength: Double
+    let light: Bool
 
     func makeNSView(context: Context) -> Surface {
         let view = Surface()
         view.wantsLayer = true
-        view.material = .hudWindow
+        view.material = .underWindowBackground
         view.blendingMode = .behindWindow
         view.state = .active
         view.appearance = NSAppearance(named: .darkAqua)
@@ -429,6 +545,9 @@ private struct NotchMaterial: NSViewRepresentable {
 
     func updateNSView(_ view: Surface, context: Context) {
         view.silhouette = silhouette
+        let appearance = light ? NSAppearance.Name.aqua : .darkAqua
+        if view.appearance?.name != appearance { view.appearance = NSAppearance(named: appearance) }
+        view.alphaValue = min(1, strength * 0.46)
         view.updateMask()
     }
 
@@ -460,6 +579,7 @@ struct CoveSilhouette: Shape {
     let capHeight: CGFloat
     let notched: Bool
     var radius = 23.0
+    var expansion: CGFloat?
     var animatableData: Double {
         get { radius }
         set { radius = newValue }
@@ -467,7 +587,7 @@ struct CoveSilhouette: Shape {
 
     func path(in rect: CGRect) -> Path {
         guard rect.width > 0, rect.height > 0 else { return Path() }
-        let opening = NotchChrome.ease((rect.height - capHeight) / 92)
+        let opening = expansion ?? NotchChrome.ease((rect.height - capHeight) / 92)
         let compactRounding = min(15, rect.height / 2)
         let bottomRadius = compactRounding + (radius - compactRounding) * opening
         guard notched else {
@@ -475,22 +595,24 @@ struct CoveSilhouette: Shape {
             return RoundedRectangle(cornerRadius: islandRadius, style: .continuous).path(in: rect)
         }
 
-        let shoulder = min(4 + opening * 4, rect.width / 6, rect.height / 4)
-        let left = rect.minX + shoulder
-        let right = rect.maxX - shoulder
-        let radius = min(bottomRadius, (right - left) / 2, (rect.height - shoulder) / 2)
+        let shoulderWidth = min(4 + opening * 4, rect.width / 6, rect.height * 0.28)
+        let shoulderHeight = min(4 + opening * 6, rect.height * 0.25)
+        let left = rect.minX + shoulderWidth
+        let right = rect.maxX - shoulderWidth
+        let radius = min(bottomRadius, (right - left) / 2, (rect.height - shoulderHeight) / 2)
         let top = rect.minY
         let bottom = rect.maxY
-        let quarterCircle = 0.61
-        let lip = shoulder * quarterCircle
+        let quarterCircle = 0.64
+        let lip = shoulderWidth * 0.58
+        let lipDepth = shoulderHeight * 0.56
         let corner = radius * quarterCircle
 
         var path = Path()
         path.move(to: CGPoint(x: rect.minX, y: top))
         path.addLine(to: CGPoint(x: rect.maxX, y: top))
-        path.addCurve(to: CGPoint(x: right, y: top + shoulder),
+        path.addCurve(to: CGPoint(x: right, y: top + shoulderHeight),
                       control1: CGPoint(x: rect.maxX - lip, y: top),
-                      control2: CGPoint(x: right, y: top + shoulder - lip))
+                      control2: CGPoint(x: right, y: top + shoulderHeight - lipDepth))
         path.addLine(to: CGPoint(x: right, y: bottom - radius))
         path.addCurve(to: CGPoint(x: right - radius, y: bottom),
                       control1: CGPoint(x: right, y: bottom - radius + corner),
@@ -499,9 +621,9 @@ struct CoveSilhouette: Shape {
         path.addCurve(to: CGPoint(x: left, y: bottom - radius),
                       control1: CGPoint(x: left + radius - corner, y: bottom),
                       control2: CGPoint(x: left, y: bottom - radius + corner))
-        path.addLine(to: CGPoint(x: left, y: top + shoulder))
+        path.addLine(to: CGPoint(x: left, y: top + shoulderHeight))
         path.addCurve(to: CGPoint(x: rect.minX, y: top),
-                      control1: CGPoint(x: left, y: top + shoulder - lip),
+                      control1: CGPoint(x: left, y: top + shoulderHeight - lipDepth),
                       control2: CGPoint(x: rect.minX + lip, y: top))
         path.closeSubpath()
         return path
@@ -514,7 +636,7 @@ struct PanelHeader<Trailing: View>: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Label(tab.rawValue, systemImage: tab.icon)
+            Label(tab == .shelf ? "Drop Box" : tab.rawValue, systemImage: tab.icon)
                 .font(.system(size: 14, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
@@ -655,168 +777,5 @@ struct EmptyNotice: View {
 extension View {
     func coveCard() -> some View {
         background(NotchDesign.card, in: RoundedRectangle(cornerRadius: NotchDesign.cardRadius, style: .continuous))
-    }
-}
-
-struct TodayView: View {
-    @ObservedObject var state: CoveState
-    @ObservedObject var agenda: AgendaStore
-    @State private var showingTimers = false
-
-    var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Text(Date.now, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day())
-                    .font(.system(size: 11, weight: .medium)).foregroundStyle(muted)
-                Spacer()
-                IconAction(showingTimers ? "Return to Focus" : "Named timers",
-                           icon: showingTimers ? "arrow.uturn.backward" : "timer") { showingTimers.toggle() }
-            }
-            if showingTimers { TimerBoard(store: state.timerBoard) }
-            else {
-                HStack(spacing: 8) {
-                    focusCard.frame(maxWidth: .infinity)
-                    VStack(spacing: 7) {
-                        calendarCard
-                        shelfShortcut
-                    }
-                    .frame(width: 214)
-                }
-            }
-        }
-    }
-
-    private var focusCard: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Image(systemName: "timer").foregroundStyle(peach).accessibilityHidden(true)
-                Spacer()
-                PanelSegments(title: "Timer mode", options: FocusMode.allCases,
-                              selection: Binding(get: { state.mode }, set: state.selectMode), label: \.rawValue)
-                    .disabled(state.timerRunning)
-            }
-            Spacer(minLength: 0)
-            HStack(spacing: 13) {
-                ZStack {
-                    Circle().strokeBorder(peach.opacity(0.16), lineWidth: 3)
-                    Circle().trim(from: 0, to: state.progress)
-                        .stroke(peach, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .padding(1.5)
-                    Image(systemName: state.finished ? "checkmark" : state.timerRunning ? "hourglass" : "sparkle")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(peach)
-                }
-                .frame(width: 50, height: 50)
-                .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(state.timeText)
-                        .font(.system(size: 39, weight: .medium, design: .monospaced))
-                        .tracking(-2)
-                        .foregroundStyle(paper)
-                        .accessibilityLabel("\(state.remaining / 60) minutes \(state.remaining % 60) seconds")
-                    Text(timerStatus).font(.system(size: 11)).foregroundStyle(muted)
-                }
-                Spacer(minLength: 0)
-            }
-            Spacer(minLength: 0)
-            HStack(spacing: 6) {
-                Action(state.timerRunning ? "Pause" : state.remaining < state.duration && !state.finished ? "Resume" : "Start",
-                       icon: state.timerRunning ? "pause.fill" : "play.fill", color: peach, action: state.toggleTimer)
-                IconAction("Reset timer", icon: "arrow.counterclockwise", action: state.resetTimer)
-                Menu {
-                    ForEach([5, 15, 25, 45, 60], id: \.self) { minutes in
-                        Button("\(minutes) min") { state.usePreset(minutes, for: state.mode) }
-                    }
-                    Button("Save current duration") { state.usePreset(state.duration / 60, for: state.mode) }
-                    Divider()
-                    Text("\(state.focusTotal.sessions) focus sessions · \(state.focusTotal.minutes) min")
-                } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("Focus presets and statistics") }
-                    .menuStyle(.borderlessButton).fixedSize()
-                    .disabled(state.timerRunning)
-                Spacer(minLength: 0)
-                IconAction("Decrease duration one minute", icon: "minus") { state.stepMinutes(-1) }
-                    .disabled(state.timerRunning || state.duration <= 60)
-                    .opacity(state.timerRunning || state.duration <= 60 ? 0.45 : 1)
-                IconAction("Increase duration one minute", icon: "plus") { state.stepMinutes(1) }
-                    .disabled(state.timerRunning || state.duration >= 5400)
-                    .opacity(state.timerRunning || state.duration >= 5400 ? 0.45 : 1)
-            }
-        }
-        .padding(13)
-        .frame(maxHeight: .infinity)
-        .background(alignment: .leading) {
-            RadialGradient(colors: [peach.opacity(0.13), .clear], center: .bottomLeading,
-                           startRadius: 4, endRadius: 200)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-        }
-        .coveCard()
-    }
-
-    private var timerStatus: String {
-        if state.finished { return state.mode == .focus ? "Focus session complete" : "Break complete" }
-        if state.timerRunning { return state.mode == .focus ? "Focus in progress" : "Break in progress" }
-        if state.remaining < state.duration { return "Paused" }
-        return state.mode == .focus ? "Ready to focus" : "Ready for a break"
-    }
-
-    private var calendarCard: some View {
-        Button {
-            agenda.date = Date()
-            state.tab = .agenda
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    SectionLabel("Up next", icon: "calendar")
-                    Spacer()
-                    Image(systemName: "arrow.up.right").font(.system(size: 9)).foregroundStyle(muted)
-                }
-                Spacer(minLength: 0)
-                let next = agenda.upcoming.first(where: { $0.end > Date() })
-                Text(next?.title ?? (agenda.connected ? "Today’s agenda" : "Connect Calendar"))
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-                if let next {
-                    Text(nextDate(next))
-                        .font(.system(size: 11)).foregroundStyle(muted)
-                } else {
-                    Text(agenda.connected && agenda.today ? "You're clear for today" : "View today’s events")
-                        .font(.system(size: 11)).foregroundStyle(muted)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(11)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .coveCard()
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func nextDate(_ event: AgendaEvent) -> String {
-        if event.allDay, Calendar.current.isDateInToday(event.start) { return "All day" }
-        let relativeDate: Date.FormatStyle.DateStyle = Calendar.current.isDateInToday(event.start) ? .omitted : .abbreviated
-        return event.start.formatted(date: relativeDate, time: event.allDay ? .omitted : .shortened)
-    }
-
-    private var shelfShortcut: some View {
-        Button {
-            state.tab = .shelf
-        } label: {
-            HStack(spacing: 5) {
-                Label("Shelf", systemImage: CoveTab.shelf.icon)
-                    .font(.system(size: 11, weight: .medium))
-                Spacer(minLength: 0)
-                Text(state.files.count, format: .number)
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(muted)
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 31)
-            .coveCard()
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 }

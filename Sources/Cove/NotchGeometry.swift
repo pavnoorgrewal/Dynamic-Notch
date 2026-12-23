@@ -9,8 +9,10 @@ struct DisplayLayout {
     let menuBarHeight: CGFloat
     var profile: DisplayProfile
     var radius: CGFloat
+    var experience: NotchExperience
 
-    init(screen: NSScreen, profile: DisplayProfile = DisplayProfile(), radius: CGFloat = 23) {
+    init(screen: NSScreen, profile: DisplayProfile = DisplayProfile(), radius: CGFloat = 23,
+         experience: NotchExperience = NotchExperience()) {
         let camera: NSRect?
         if screen.safeAreaInsets.top > 0, let left = screen.auxiliaryTopLeftArea,
            let right = screen.auxiliaryTopRightArea, right.minX > left.maxX {
@@ -21,11 +23,12 @@ struct DisplayLayout {
         }
         self.init(screenFrame: screen.frame, visibleFrame: screen.visibleFrame, cameraArea: camera,
                   topInset: screen.safeAreaInsets.top, menuBarHeight: NSStatusBar.system.thickness,
-                  profile: profile, radius: radius)
+                  profile: profile, radius: radius, experience: experience)
     }
 
     init(screenFrame: NSRect, visibleFrame: NSRect, cameraArea: NSRect? = nil, topInset: CGFloat = 0,
-         menuBarHeight: CGFloat = 24, profile: DisplayProfile = DisplayProfile(), radius: CGFloat = 23) {
+         menuBarHeight: CGFloat = 24, profile: DisplayProfile = DisplayProfile(), radius: CGFloat = 23,
+         experience: NotchExperience = NotchExperience()) {
         self.screenFrame = screenFrame
         self.visibleFrame = visibleFrame
         self.cameraArea = cameraArea
@@ -33,12 +36,13 @@ struct DisplayLayout {
         self.menuBarHeight = menuBarHeight
         self.profile = profile
         self.radius = radius
+        self.experience = experience
     }
 
     var notchWidth: CGFloat? { cameraArea?.width }
 
     var anchor: CGFloat {
-        if cameraArea != nil { return screenFrame.maxY }
+        if cameraArea != nil || profile.virtualPosition == .atEdge { return screenFrame.maxY }
         return min(visibleFrame.maxY, screenFrame.maxY - menuBarHeight) - 6
     }
 
@@ -47,12 +51,32 @@ struct DisplayLayout {
     }
 
     var idleSize: CGSize {
-        CGSize(width: notchWidth.map { $0 + 8 } ?? 106, height: notchWidth == nil ? 23 : max(24, topInset))
+        CGSize(width: notchWidth.map { $0 + 8 } ?? 106 * experience.compactWidth,
+               height: cameraArea.map { $0.height } ?? 23 * experience.compactHeight)
     }
 
-    var compactSize: CGSize {
-        CGSize(width: notchWidth.map { $0 + 76 } ?? 186, height: notchWidth == nil ? 31 : idleSize.height + 3)
+    var compactSize: CGSize { compactSize(for: .playback) }
+
+    func compactSize(for activity: CompactActivity, longTimer: Bool = false) -> CGSize {
+        let contentWidth: CGFloat
+        switch activity {
+        case .focus, .focusPlayback, .namedTimer:
+            let font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+            let countdown = longTimer ? "000:00" : "00:00"
+            contentWidth = (countdown as NSString).size(withAttributes: [.font: font]).width
+        case .completed, .completedPlayback:
+            contentWidth = (NotchInteraction.completionLabel as NSString).size(withAttributes: [
+                .font: NSFont.systemFont(ofSize: 10, weight: .semibold)
+            ]).width
+        case .playback: contentWidth = NotchInteraction.artworkSize
+        default: contentWidth = 17
+        }
+        let wing = max(48 * experience.compactWidth, ceil(contentWidth) + 20)
+        return CGSize(width: notchWidth.map { $0 + 2 * wing } ?? max(204 * experience.compactWidth, 2 * wing),
+                      height: notchWidth == nil ? 31 * experience.compactHeight : capHeight)
     }
+
+    var showsPanel: Bool { notchWidth != nil || profile.virtualNotch != false }
 
     var capHeight: CGFloat { idleSize.height }
 
@@ -60,36 +84,56 @@ struct DisplayLayout {
     var availableHeight: CGFloat { anchor - screenFrame.minY }
 
     func frame(for presentation: NotchPresentation, mediaSection: MediaSection = .player,
-               homeWidth: CGFloat? = nil) -> NSRect {
-        Self.frame(for: presentation, center: center, anchor: anchor, availableWidth: availableWidth,
-                   availableHeight: availableHeight, idleSize: idleSize, compactSize: compactSize,
-                   profile: profile, mediaSection: mediaSection, homeWidth: homeWidth)
+               homeWidth: CGFloat? = nil, homeHeight: CGFloat? = nil,
+               mediaAvailable: Bool = true, dropBoxHasFiles: Bool = true, compactTimerLong: Bool = false) -> NSRect {
+        let compact: CGSize
+        switch presentation {
+        case .compact(let activity), .hover(let activity):
+            compact = compactSize(for: activity, longTimer: compactTimerLong)
+        default: compact = compactSize
+        }
+        return Self.frame(for: presentation, center: center, anchor: anchor, availableWidth: availableWidth,
+                   availableHeight: availableHeight, idleSize: idleSize, compactSize: compact,
+                   profile: profile, mediaSection: mediaSection, homeWidth: homeWidth, homeHeight: homeHeight,
+                   mediaAvailable: mediaAvailable, dropBoxHasFiles: dropBoxHasFiles)
     }
 
     static func frame(for presentation: NotchPresentation, center: CGFloat, anchor: CGFloat,
                       availableWidth: CGFloat, availableHeight: CGFloat, idleSize: CGSize,
                       compactSize: CGSize, profile: DisplayProfile, mediaSection: MediaSection = .player,
-                      homeWidth: CGFloat? = nil) -> NSRect {
+                      homeWidth: CGFloat? = nil, homeHeight: CGFloat? = nil,
+                      mediaAvailable: Bool = true, dropBoxHasFiles: Bool = true) -> NSRect {
         let size: CGSize
         switch presentation {
         case .idle: size = idleSize
         case .compact: size = compactSize
+        case .hover(let activity):
+            let base = activity.isIdle ? idleSize : compactSize
+            size = CGSize(width: base.width + NotchInteraction.hoverWidth,
+                          height: base.height + NotchInteraction.hoverDepth)
+        case .mediaPreview:
+            size = CGSize(width: compactSize.width, height: compactSize.height + NotchInteraction.previewHeight)
         case let .expanded(tab, widget):
+            let home = CGSize(width: homeWidth.map { max(idleSize.width + 26, $0 + 26) } ?? 448,
+                              height: homeHeight.map { $0 + NotchChrome.dockReserve + 10 } ?? 165)
             let content: CGSize
             switch tab {
             case .media:
-                content = CGSize(width: 370, height: mediaSection == .player ? 173 : 288)
+                if mediaSection != .player { content = CGSize(width: 356, height: 288) }
+                else if mediaAvailable { content = CGSize(width: 356, height: 171) }
+                else { content = CGSize(width: 294, height: 105) }
             case .clipboard: content = CGSize(width: 586, height: 233)
             case .agenda: content = CGSize(width: 468, height: 242)
             case .library: content = CGSize(width: 464, height: 245)
             case .today where widget == nil:
-                content = CGSize(width: homeWidth.map { max(idleSize.width + 28, $0 + 68) } ?? 448,
-                                 height: homeWidth == nil ? 235 : 167)
-            case .shelf: content = CGSize(width: 422, height: 188)
+                content = home
+            case .shelf:
+                let minimumHeight = ShelfMetrics.contentHeight(hasFiles: dropBoxHasFiles) + NotchChrome.dockReserve + 11
+                content = CGSize(width: max(home.width, 401), height: max(home.height, minimumHeight))
             case .today:
                 switch widget {
                 case .weather, .awake, .shortcuts: content = CGSize(width: 432, height: 226)
-                case .focus: content = CGSize(width: 550, height: 300)
+                case .focus, .timer: content = CGSize(width: 352, height: 179)
                 case .camera: content = CGSize(width: 475, height: 295)
                 case .notes, .reminders, .agents: content = CGSize(width: 504, height: 271)
                 default: content = CGSize(width: 520, height: 266)
@@ -106,27 +150,45 @@ struct DisplayLayout {
 }
 
 struct NotchChrome {
-    static let dockHeight: CGFloat = 29
-    static let dockGap: CGFloat = 6
+    static let dockHeight: CGFloat = 30
+    static let dockGap: CGFloat = 7
     static let dockBottom: CGFloat = 3
     static let dockReserve = dockHeight + dockGap + dockBottom
 
     let bounds: CGRect
     let compactHeight: CGFloat
     let expandedHeight: CGFloat
+    var previewHeight: CGFloat = 0
+
+    private var growth: CGFloat { max(0, bounds.height - compactHeight - previewHeight) }
 
     var reveal: CGFloat {
-        let travel = max(1, min(128, expandedHeight - compactHeight))
-        return Self.ease((bounds.height - compactHeight) / travel)
+        let travel = max(1, min(142, (expandedHeight - compactHeight) * 0.86))
+        return Self.ease(growth / travel)
     }
 
-    var dockReveal: CGFloat { Self.ease((reveal - 0.24) / 0.70) }
+    private var dockTravel: CGFloat {
+        let available = max(Self.dockReserve, expandedHeight - compactHeight)
+        let start = min(24, (available - Self.dockReserve) * 0.33)
+        let distance = max(Self.dockReserve, min(112, available) - start)
+        return min(Self.dockReserve, max(0, growth - start) * Self.dockReserve / distance)
+    }
 
-    var contentReveal: CGFloat { Self.ease((reveal - 0.14) / 0.78) }
+    var dockReveal: CGFloat { Self.ease((dockTravel - 22) / (Self.dockReserve - 22)) }
+
+    var contentReveal: CGFloat { Self.ease((reveal - 0.23) / 0.76) }
+
+    /// Lay out at the destination size, then fit the composition within the visible surface.
+    /// This keeps fixed-width content and scroll views stable while the native window moves.
+    func contentFit(size: CGSize, inset: CGFloat, top: CGFloat, bottom: CGFloat) -> CGFloat {
+        let availableWidth = max(0, surface.width - 2 * inset)
+        let availableHeight = max(0, surface.height - top - bottom)
+        return min(1, availableWidth / max(1, size.width), availableHeight / max(1, size.height))
+    }
 
     var surface: CGRect {
         CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width,
-               height: max(0, bounds.height - Self.dockReserve * dockReveal))
+               height: max(0, bounds.height - dockTravel))
     }
 
     func dock(width: CGFloat) -> CGRect {
@@ -157,30 +219,29 @@ struct NotchFrameMotion {
         let start: CGFloat
         let end: CGFloat
         let velocity: CGFloat
-        let frequency: CGFloat
 
-        func sample(seconds: TimeInterval) -> (position: CGFloat, velocity: CGFloat) {
-            let displacement = start - end
-            let elapsed = max(0, seconds)
-            let slope = velocity + frequency * displacement
-            let decay = exp(-frequency * elapsed)
-            let offset = displacement + slope * elapsed
-            return (end + decay * offset, decay * (slope - frequency * offset))
+        func sample(spring: Spring, seconds: TimeInterval) -> (position: CGFloat, velocity: CGFloat) {
+            let target = end - start
+            return (start + spring.value(target: target, initialVelocity: velocity, time: seconds),
+                    spring.velocity(target: target, initialVelocity: velocity, time: seconds))
         }
     }
 
     let target: CGRect
     let startedAt: TimeInterval
+    private let spring: Spring
     private let width: Axis
     private let height: Axis
 
     init(from frame: CGRect, to target: CGRect, at now: TimeInterval, replacing previous: Self? = nil,
-         speed: Double = 1) {
+         speed: Double = 1, acknowledgment: Bool = false) {
         let inherited = previous?.sample(at: now, speed: speed)
-        let collapsing = target.height < frame.height && target.width < frame.width
-        let frequency: CGFloat = collapsing ? 34 : 27
-        width = Axis(start: frame.width, end: target.width, velocity: inherited?.velocity.width ?? 0, frequency: frequency)
-        height = Axis(start: frame.height, end: target.height, velocity: inherited?.velocity.height ?? 0, frequency: frequency)
+        let collapsing = target.height < frame.height && target.width <= frame.width
+        let frequency = acknowledgment ? (collapsing ? 36.0 : 39.0)
+            : Double(collapsing ? NotchMotion.closingFrequency : NotchMotion.openingFrequency)
+        spring = Spring(stiffness: frequency * frequency, damping: 2 * frequency)
+        width = Axis(start: frame.width, end: target.width, velocity: inherited?.velocity.width ?? 0)
+        height = Axis(start: frame.height, end: target.height, velocity: inherited?.velocity.height ?? 0)
         self.target = target
         startedAt = now
     }
@@ -188,9 +249,9 @@ struct NotchFrameMotion {
     func sample(at now: TimeInterval, speed: Double = 1)
         -> (frame: CGRect, velocity: CGSize, settled: Bool) {
         let elapsed = max(0, now - startedAt) * speed
-        let x = width.sample(seconds: elapsed)
-        let y = height.sample(seconds: elapsed)
-        let settled = elapsed >= 0.40 ||
+        let x = width.sample(spring: spring, seconds: elapsed)
+        let y = height.sample(spring: spring, seconds: elapsed)
+        let settled = elapsed >= NotchMotion.maximumSpringTime ||
             (abs(x.position - target.width) < 0.28 && abs(y.position - target.height) < 0.28 &&
              abs(x.velocity) < 8 && abs(y.velocity) < 8)
         let size = CGSize(width: max(1, x.position), height: max(1, y.position))

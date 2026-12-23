@@ -22,8 +22,23 @@ install -m 755 "$bin/DynamicNotch" "$bundle/Contents/MacOS/DynamicNotch"
 install -m 644 Scripts/Info.plist "$bundle/Contents/Info.plist"
 install -m 644 Scripts/agent-status.py "$bundle/Contents/Resources/agent-status.py"
 
+browser="$bundle/Contents/Resources/Browser Extension"
+mkdir -p "$browser/Chromium" "$browser/Firefox" "$browser/Safari"
+install -m 644 BrowserExtension/media.js "$browser/Safari/media.js"
+for family in Chromium Firefox; do
+    for script in media content background; do
+        install -m 644 "BrowserExtension/$script.js" "$browser/$family/$script.js"
+    done
+done
+install -m 644 BrowserExtension/manifest.chromium.json "$browser/Chromium/manifest.json"
+install -m 644 BrowserExtension/manifest.firefox.json "$browser/Firefox/manifest.json"
+install -m 644 BrowserExtension/chromium-id.txt "$browser/chromium-id.txt"
+for browser_id in com.google.Chrome com.microsoft.edgemac org.mozilla.firefox; do
+    install -m 755 BrowserExtension/native-host.sh "$browser/host-$browser_id"
+done
+
 mkdir "$stage/DynamicNotch.iconset"
-swift Scripts/MakeIcon.swift "$stage/DynamicNotch.iconset"
+swift Scripts/MakeIcon.swift "$stage/DynamicNotch.iconset" "$PWD/Assets/Dynamic Notch Icon.png"
 iconutil -c icns "$stage/DynamicNotch.iconset" -o "$bundle/Contents/Resources/DynamicNotch.icns"
 
 xattr -cr "$bundle"

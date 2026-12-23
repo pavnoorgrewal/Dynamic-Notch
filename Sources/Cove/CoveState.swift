@@ -22,20 +22,7 @@ struct ShelfFile: Codable, Identifiable {
     }
 }
 
-enum FocusMode: String, CaseIterable {
-    case focus = "Focus"
-    case rest = "Break"
-    case longRest = "Long"
-    var minutes: Int {
-        switch self {
-        case .focus: 25
-        case .rest: 5
-        case .longRest: 15
-        }
-    }
-}
-
-enum CoveTab: String, CaseIterable, Identifiable {
+enum CoveTab: String, Codable, CaseIterable, Identifiable {
     case today = "Today"
     case shelf = "Shelf"
     case library = "Widget Library"
@@ -60,32 +47,81 @@ enum CoveTab: String, CaseIterable, Identifiable {
     }
 }
 
+enum NotchPage: CaseIterable {
+    case home, dropBox
+}
+
+@MainActor
 final class CoveState: ObservableObject {
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     @Published var expanded = false
-    @Published var mediaSection: MediaSection = .player
+    @Published var hoverAcknowledged = false
+    @Published var compactMediaPreview = false
+    @Published private(set) var compactTransportFeedback: MediaCommand?
+    private var feedbackTask: Task<Void, Never>?
     @Published var shelfDropTargeted = false
+    @Published private(set) var dropAcceptance = 0
 
     @Published var fileDragTargeted = false
     @Published private(set) var compactActivity: CompactActivity = .otherwise
+    var compactTimerLong: Bool {
+        if compactActivity == .namedTimer {
+            guard let next = timerBoard.nextDeadline else { return false }
+            return (timerBoard.timers.first { $0.deadline == next }?.duration ?? 0) >= 6_000
+        }
+        return duration >= 6_000
+    }
+    var expandedPresentation: NotchPresentation {
+        .expanded(page == .dropBox ? .shelf : homeDetail == nil ? .today : .agenda, nil)
+    }
+
     var presentation: NotchPresentation {
-        NotchPresentation(expanded: expanded, activity: compactActivity, tab: tab, widget: widget)
+        if expanded { return expandedPresentation }
+        return NotchPresentation(expanded: false, activity: compactActivity, tab: .today, widget: nil,
+                                 preview: compactMediaPreview, acknowledgesHover: hoverAcknowledged)
     }
 
     @MainActor func refreshCompactActivity() {
         let enabled = { (key: String) in self.defaults.object(forKey: key) as? Bool ?? true }
         let focusGlance = enabled("Notch.focusGlance")
+        let focusActivity = focusGlance && widgetIsEnabled(.timer)
         let activity = CompactActivity.resolve(dragging: fileDragTargeted,
             battery: enabled("Notch.batteryGlance") && batteryGlance != nil,
-            focus: focusGlance && timerRunning, completed: focusGlance && showsFocusCompletion,
-            playing: enabled("Notch.playbackGlance") && (playbackIsLive || !enabled("Notch.hidePaused") && (media.live || localQueue.current != nil)),
-            namedTimer: focusGlance && timerBoard.nextDeadline != nil,
-            meeting: advanced.options.showMeetings && nextMeeting != nil,
+            focus: focusActivity && timerRunning, completed: focusActivity && showsFocusCompletion,
+            playing: widgetIsEnabled(.media) && enabled("Notch.playbackGlance") && (playbackIsLive || !enabled("Notch.hidePaused") && (media.live || localQueue.current != nil)),
+            namedTimer: focusGlance && widgetIsEnabled(.timer) && timerBoard.nextDeadline != nil,
+            meeting: tabIsEnabled(.agenda) && advanced.options.showMeetings && nextMeeting != nil,
             idleDecoration: defaults.bool(forKey: "Notch.idleMark") || idleArt != nil)
-        if compactActivity != activity { compactActivity = activity }
+        if compactActivity != activity {
+            compactActivity = activity
+            if activity != .playback { compactMediaPreview = false }
+        }
     }
 
     @MainActor var playbackIsLive: Bool { localQueue.playing || media.live && media.track?.playing == true }
+
+    var compactUsesLocalPlayback: Bool {
+        localQueue.playing || !media.live && localQueue.current != nil
+    }
+
+    var compactMetadata: (title: String, artist: String)? {
+        if compactUsesLocalPlayback, let current = localQueue.current {
+            return (current.title, current.artist)
+        }
+        guard media.live, let track = media.track, !track.title.isEmpty else { return nil }
+        return (track.title, track.artist)
+    }
+
+    func performCompactTransport(_ command: MediaCommand) {
+        guard media.send(command, local: compactUsesLocalPlayback ? localQueue : nil) else { return }
+        guard NotchInteraction.flag("Notch.swipeFeedback", in: defaults) else { return }
+        feedbackTask?.cancel()
+        compactTransportFeedback = command
+        feedbackTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(360)) } catch { return }
+            self?.compactTransportFeedback = nil
+        }
+    }
 
     var nextMeeting: AgendaEvent? {
         let now = Date.now
@@ -94,26 +130,20 @@ final class CoveState: ObservableObject {
         }
     }
 
-    func openCapDestination(preferMedia: Bool) {
-        switch compactActivity {
-        case .playback where preferMedia:
-            mediaSection = .player
-            tab = .media
-        case .meeting: tab = .agenda
-        case .battery: tab = .system
-        case .fileDrop: tab = .shelf
-        case .focus, .namedTimer, .completed: openWidget(.focus)
-        default: openWidget(nil)
-        }
+    @Published private(set) var page: NotchPage = .home
+    @Published private(set) var homeDetail: DashboardWidget?
+
+    func showPage(_ page: NotchPage) {
+        homeDetail = nil
+        self.page = page
+        if page == .home { shelfDropTargeted = false }
     }
-    @Published var tab: CoveTab = .today {
-        didSet {
-            if tab != .today { widget = nil }
-            if oldValue == .media && tab != .media { mediaSection = .player }
-            if tab != .shelf { shelfDropTargeted = false }
-        }
+
+    func showCalendarDetail(_ widget: DashboardWidget) {
+        guard (widget == .agenda || widget == .month), page == .home, homeLayout.contains(widget) else { return }
+        homeDetail = widget
     }
-    @Published private(set) var widget: DashboardWidget?
+
     @Published var dashboardPage = 0
     @Published var dashboard: DashboardLayout {
         didSet { save(dashboard, "Notch.dashboard.v2") }
@@ -122,19 +152,60 @@ final class CoveState: ObservableObject {
         didSet { save(homeLayouts, HomeLayouts.storageKey) }
     }
 
-    var homeLayout: HomeLayout { homeLayouts.current }
+    var experience: NotchExperience { advanced.options.experience }
+    var homeLayout: HomeLayout {
+        var visible = homeLayouts.current
+        for widget in experience.hiddenWidgets { visible.remove(widget) }
+        return visible
+    }
+
+    var hasMediaSession: Bool { media.live && media.track != nil || localQueue.current != nil }
+
+    var homePresentationLayout: HomeLayout {
+        var visible = homeLayout
+        if experience.hideInactiveHomeMedia == true && !hasMediaSession { visible.remove(.media) }
+        return visible
+    }
 
     var libraryLayout: DashboardLayout {
         var layout = dashboard
+        for widget in experience.hiddenWidgets { layout.remove(widget) }
         let placed = Set(layout.pages.flatMap { $0.map(\.widget) })
-        for widget in DashboardWidget.allCases where !placed.contains(widget) {
+        for widget in DashboardWidget.visibleCases where !placed.contains(widget) && widgetIsEnabled(widget) {
             for page in layout.pages.indices where layout.place(widget, page: page) { break }
         }
         return layout
     }
 
+    func widgetIsEnabled(_ widget: DashboardWidget) -> Bool { !experience.hiddenWidgets.contains(widget) }
+
+    func tabIsEnabled(_ tab: CoveTab) -> Bool {
+        switch tab {
+        case .media: widgetIsEnabled(.media)
+        case .shelf: true
+        case .agenda: widgetIsEnabled(.agenda) || widgetIsEnabled(.month)
+        case .clipboard: widgetIsEnabled(.clipboard)
+        case .system: widgetIsEnabled(.system)
+        default: true
+        }
+    }
+
+    func setWidget(_ widget: DashboardWidget, enabled: Bool) {
+        if enabled { advanced.options.experience.hiddenWidgets.remove(widget) }
+        else { advanced.options.experience.hiddenWidgets.insert(widget) }
+        reconcileDestination()
+    }
+
+    func reconcileDestination() {
+        if let homeDetail, !homeLayout.contains(homeDetail) { showPage(.home) }
+    }
+
+    func openDefaultPage() {
+        showPage(experience.defaultPage == .shelf ? .dropBox : .home)
+    }
+
     func setOnHome(_ widget: DashboardWidget, included: Bool) {
-        var draft = homeLayout
+        var draft = homeLayouts.current
         if included {
             guard !draft.contains(widget) else { return }
             draft.place(widget)
@@ -142,8 +213,23 @@ final class CoveState: ObservableObject {
         homeLayouts.update(draft)
     }
 
+    func editHome(_ edit: (inout HomeLayout) -> Void) {
+        var layout = homeLayouts.current
+        edit(&layout)
+        homeLayouts.update(layout)
+    }
+
     func frame(in layout: DisplayLayout, presentation: NotchPresentation? = nil) -> NSRect {
-        layout.frame(for: presentation ?? self.presentation, mediaSection: mediaSection, homeWidth: homeLayout.idealWidth)
+        let resolved = presentation ?? self.presentation
+        switch resolved {
+        case .expanded(.today, nil), .expanded(.shelf, _):
+            let size = homePresentationLayout.measured(mediaAvailable: hasMediaSession,
+                                                       agendaHasEvents: !agenda.upcoming.isEmpty)
+            return layout.frame(for: resolved, homeWidth: size.width, homeHeight: size.height,
+                                dropBoxHasFiles: !files.isEmpty && widgetIsEnabled(.shelf))
+        default:
+            return layout.frame(for: resolved, mediaAvailable: hasMediaSession, compactTimerLong: compactTimerLong)
+        }
     }
 
     let awake: StayAwake
@@ -151,21 +237,9 @@ final class CoveState: ObservableObject {
     let localQueue: LocalPlaybackQueue
     let advanced: AdvancedPreferences
 
-    func openWidget(_ widget: DashboardWidget?) {
-        switch widget {
-        case .media: tab = .media
-        case .agenda, .month: tab = .agenda
-        case .shelf: tab = .shelf
-        case .clipboard: tab = .clipboard
-        default:
-            tab = .today
-            self.widget = widget
-        }
-    }
     @Published var workspaceEnabled: Bool {
         didSet {
             defaults.set(workspaceEnabled, forKey: "Notch.workspaceEnabled")
-            if !workspaceEnabled && tab == .workspace { tab = .today }
         }
     }
     @Published var classicAppearance: Bool {
@@ -188,7 +262,8 @@ final class CoveState: ObservableObject {
 
     var visibleTabs: [CoveTab] {
         tabOrder.filter { tab in
-            switch tab {
+            guard tabIsEnabled(tab) else { return false }
+            return switch tab {
             case .workspace: workspaceEnabled
             case .agenda, .media, .system: !compactDock
             default: true
@@ -201,11 +276,8 @@ final class CoveState: ObservableObject {
     private var shelfFeedbackTask: Task<Void, Never>?
     private var shelfRevision = 0
 
-    @Published private(set) var mode: FocusMode = .focus
-    @Published private(set) var duration = FocusMode.focus.minutes * 60
-    @Published private(set) var remaining = FocusMode.focus.minutes * 60
-    @Published private(set) var deadline: Date?
-    @Published private(set) var finished = false
+    private var focusSession: FocusSession { timerBoard.primary }
+    @Published private(set) var remaining = 5 * 60
     @Published private(set) var showsFocusCompletion = false
     private var completionGlance: Task<Void, Never>?
     @Published private(set) var focusTotal: FocusTotal
@@ -215,18 +287,34 @@ final class CoveState: ObservableObject {
         var minutes = 0
     }
 
-    func preset(for mode: FocusMode) -> Int {
-        let saved = defaults.integer(forKey: "Notch.focusPreset." + mode.rawValue)
-        return (1...90).contains(saved) ? saved : mode.minutes
-    }
+    var mode: FocusMode { focusSession.mode }
+    var duration: Int { focusSession.duration }
+    var deadline: Date? { focusSession.deadline }
+    var finished: Bool { focusSession.finished }
+    var timerRunning: Bool { deadline != nil }
+    var timerPaused: Bool { !timerRunning && !finished && focusSession.savedRemaining < Double(duration) }
+    var timeText: String { TimerBoardStore.display(remaining) }
 
-    func usePreset(_ minutes: Int, for mode: FocusMode) {
-        guard (1...90).contains(minutes) else { return }
+    func preset(for mode: FocusMode) -> Int { FocusSession.preset(for: mode, in: defaults) }
+
+    func usePreset(_ minutes: Int, for mode: FocusMode, preservePaused: Bool = false) {
+        guard FocusSession.minutes.contains(minutes) else { return }
         defaults.set(minutes, forKey: "Notch.focusPreset." + mode.rawValue)
-        if self.mode == mode && !timerRunning { setMinutes(minutes) }
+        if self.mode == mode && !timerRunning && (!preservePaused || !timerPaused) && minutes != duration / 60 {
+            clearFocusCompletion()
+            storeFocus(FocusSession(mode: mode, minutes: minutes))
+        }
     }
 
-    let agenda = AgendaStore()
+    func setTimerMinutes(_ minutes: Int) {
+        guard FocusSession.minutes.contains(minutes), !timerRunning, !timerPaused, minutes != duration / 60 else { return }
+        if showsFocusCompletion { clearFocusCompletion() }
+        let selection = FocusSession(mode: mode, minutes: minutes)
+        timerBoard.updatePrimary(selection, deferPersistence: true)
+        remaining = selection.duration
+    }
+
+    let agenda: AgendaStore
     let workspace: WorkspaceStore
     let timerBoard: TimerBoardStore
     let alerts: NotchAlerts
@@ -236,10 +324,12 @@ final class CoveState: ObservableObject {
     private var batteryGlanceTask: Task<Void, Never>?
     let weather: WeatherStore
     let media: MediaStore
-    private var clock: AnyCancellable?
+    private var clock: Timer?
+    private var namedTimerObserver: AnyCancellable?
 
-    @MainActor init(defaults: UserDefaults = .standard, media: MediaStore? = nil) {
+    @MainActor init(defaults: UserDefaults = .standard, media: MediaStore? = nil, agenda: AgendaStore? = nil) {
         self.defaults = defaults
+        self.agenda = agenda ?? AgendaStore()
         awake = StayAwake()
         reminders = RemindersStore(backend: EventKitReminders())
         localQueue = LocalPlaybackQueue(defaults: defaults)
@@ -267,20 +357,21 @@ final class CoveState: ObservableObject {
         alerts = NotchAlerts(defaults: defaults)
         files = Self.load("Cove.files", from: defaults)
         focusTotal = defaults.data(forKey: "Notch.focusTotal").flatMap { try? JSONDecoder().decode(FocusTotal.self, from: $0) } ?? .init()
-        mode = defaults.string(forKey: "Cove.focusMode").flatMap(FocusMode.init(rawValue:)) ?? .focus
-        let savedDuration = defaults.integer(forKey: "Cove.focusDuration")
-        duration = (60...5400).contains(savedDuration) ? savedDuration : mode.minutes * 60
-        remaining = defaults.object(forKey: "Cove.focusRemaining") == nil ? duration :
-            min(duration, max(0, defaults.integer(forKey: "Cove.focusRemaining")))
-        deadline = defaults.object(forKey: "Cove.focusDeadline") as? Date
-        finished = deadline == nil && remaining == 0
-        if defaults.data(forKey: HomeLayouts.storageKey) == nil { save(homeLayouts, HomeLayouts.storageKey) }
-        tick(playSound: false)
-        workspace.setEnabled(true)
-        clock = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect().sink { [weak self] _ in
-            self?.tick()
-            self?.timerBoard.finishExpired()
+        let restored = timerBoard.primary
+        if defaults.object(forKey: "Notch.focusContinueOnRestart") as? Bool ?? true {
+            storeFocus(restored)
+            tickFocus(playFeedback: false)
+        } else {
+            storeFocus(FocusSession(mode: restored.mode, minutes: restored.duration / 60))
         }
+        save(homeLayouts, HomeLayouts.storageKey)
+        workspace.setEnabled(true)
+        namedTimerObserver = timerBoard.$timers
+            .map { $0.compactMap(\.deadline).min() }
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.scheduleClock() }
+        scheduleClock()
     }
 
     func moveTab(_ tab: CoveTab, by offset: Int) {
@@ -292,6 +383,8 @@ final class CoveState: ObservableObject {
     }
 
     func resetTabOrder() { tabOrder = CoveTab.allCases }
+
+    func updateTabOrder(_ order: [CoveTab]) { tabOrder = order }
 
     func selectIdleArt() {
         let panel = NSOpenPanel()
@@ -307,6 +400,8 @@ final class CoveState: ObservableObject {
 
     func startSystemMonitoring() {
         alerts.configure()
+        if let deadline { alerts.scheduleTimer(deadline: deadline, isBreak: mode == .rest || mode == .longRest) }
+        else if defaults.object(forKey: "Notch.focusContinueOnRestart") as? Bool == false { alerts.cancelTimer() }
         batteryMonitor = Timer.publish(every: 5, on: .main, in: .common).autoconnect().sink { [weak self] _ in
             self?.updateBattery()
         }
@@ -329,90 +424,149 @@ final class CoveState: ObservableObject {
         }
     }
 
-    func toggleAlerts() {
-        alerts.toggle { [weak self] enabled in
-            guard let self else { return }
-            if enabled, let deadline = self.deadline {
-                self.alerts.scheduleTimer(deadline: deadline, isBreak: self.mode != .focus)
-            }
+    func toggleAlerts() { alerts.toggle() }
+
+    func prepareFocusForQuit() {
+        timerBoard.persistPrimary()
+        if defaults.object(forKey: "Notch.focusContinueOnRestart") as? Bool == false {
+            alerts.cancelTimer()
         }
     }
 
-    var timerRunning: Bool { deadline != nil }
-    var timeText: String { String(format: "%02d:%02d", remaining / 60, remaining % 60) }
-    var progress: Double { 1 - Double(remaining) / Double(duration) }
+    func setFocusNotifications(_ enabled: Bool) {
+        alerts.setFocusEnabled(enabled) { [weak self] in
+            guard let self, let deadline = self.deadline else { return }
+            self.alerts.scheduleTimer(deadline: deadline, isBreak: self.mode == .rest || self.mode == .longRest)
+        }
+    }
+
+    func refreshFocusNotificationSchedule() {
+        alerts.cancelTimer()
+        if let deadline { alerts.scheduleTimer(deadline: deadline, isBreak: mode == .rest || mode == .longRest) }
+    }
 
     func selectMode(_ mode: FocusMode) {
-        guard self.mode != mode else { return }
-        self.mode = mode
-        setMinutes(preset(for: mode))
+        guard self.mode != mode, !timerRunning else { return }
+        clearFocusCompletion()
+        storeFocus(FocusSession(mode: mode, minutes: preset(for: mode)))
     }
 
-    func stepMinutes(_ delta: Int) {
-        guard !timerRunning else { return }
-        setMinutes(min(90, max(1, duration / 60 + delta)))
-    }
-
-    func toggleTimer() {
-        if timerRunning {
-            tick()
-            deadline = nil
+    func toggleTimer(at now: Date = .now) {
+        var next = focusSession
+        if let deadline, deadline <= now { tickFocus(at: now); return }
+        if next.deadline == nil {
+            next.finished = false
+            clearFocusCompletion()
         } else {
-            if remaining == 0 { remaining = duration }
-            finished = false
-            showsFocusCompletion = false
-            completionGlance?.cancel()
-            deadline = Date().addingTimeInterval(TimeInterval(remaining))
+            alerts.cancelTimer()
         }
-        persistTimer()
-        if let deadline, alerts.enabled { alerts.scheduleTimer(deadline: deadline, isBreak: mode != .focus) }
-        else if alerts.enabled { alerts.cancelTimer() }
+        next.countdown.toggle(at: now)
+        storeFocus(next, at: now)
+        if let deadline = next.deadline { alerts.scheduleTimer(deadline: deadline, isBreak: mode == .rest || mode == .longRest) }
     }
 
-    func resetTimer() { setMinutes(duration / 60) }
-
-    private func setMinutes(_ minutes: Int) {
-        deadline = nil
-        duration = minutes * 60
-        remaining = duration
-        finished = false
-        showsFocusCompletion = false
-        completionGlance?.cancel()
-        persistTimer()
-        if alerts.enabled { alerts.cancelTimer() }
+    func resetTimer(at now: Date = .now) {
+        let running = timerRunning
+        cancelTimer(at: now)
+        if running { toggleTimer(at: now) }
     }
 
-    private func tick(playSound: Bool = true) {
+    func cancelTimer(at now: Date = .now) {
+        alerts.cancelTimer()
+        clearFocusCompletion()
+        storeFocus(FocusSession(mode: mode, minutes: duration / 60), at: now)
+    }
+
+    func tickFocus(at now: Date = .now, playFeedback: Bool = true) {
         guard let deadline else { return }
-        let seconds = max(0, Int(ceil(deadline.timeIntervalSinceNow)))
-        if remaining != seconds { remaining = seconds }
-        if seconds == 0 {
-            self.deadline = nil
-            finished = true
-            if mode == .focus {
-                focusTotal.sessions += 1
-                focusTotal.minutes += duration / 60
-                save(focusTotal, "Notch.focusTotal")
+        let seconds = focusSession.seconds(at: now)
+        guard seconds == 0 else {
+            if remaining != seconds { remaining = seconds }
+            return
+        }
+        let completedMode = mode
+        var next = focusSession
+        if completedMode == .focus {
+            focusTotal.sessions += 1
+            focusTotal.minutes += duration / 60
+            save(focusTotal, "Notch.focusTotal")
+            if defaults.bool(forKey: "Notch.focusAutoBreak") {
+                let rest: FocusMode = defaults.bool(forKey: "Notch.focusAutoLongBreak") ? .longRest : .rest
+                next = FocusSession(mode: rest, minutes: preset(for: rest))
+                next.deadline = deadline.addingTimeInterval(Double(next.duration))
             }
-            persistTimer()
-            if playSound {
-                (NSSound(named: "Glass") ?? NSSound(named: "Ping"))?.play()
-                showsFocusCompletion = true
-                completionGlance?.cancel()
-                completionGlance = Task { [weak self] in
-                    do { try await Task.sleep(for: .seconds(8)) }
-                    catch { return }
-                    self?.showsFocusCompletion = false
-                }
-            }
+        }
+        if next.mode == completedMode, defaults.bool(forKey: "Notch.timerRepeats") {
+            let interval = Double(next.duration)
+            let periods = floor(max(0, now.timeIntervalSince(deadline)) / interval) + 1
+            next.deadline = deadline.addingTimeInterval(periods * interval)
+            next.savedRemaining = interval
+        }
+        if next.deadline.map({ $0 <= now }) == true {
+            next.deadline = nil
+            next.savedRemaining = 0
+            next.finished = true
+        }
+        storeFocus(next, at: now)
+        if let nextDeadline = next.deadline, playFeedback {
+            alerts.scheduleTimer(deadline: nextDeadline, isBreak: next.mode == .rest || next.mode == .longRest)
+        }
+        guard playFeedback else { return }
+        timerBoard.playCompletionSound()
+        showTimerCompletion()
+    }
+
+    private func showTimerCompletion() {
+        clearFocusCompletion()
+        showsFocusCompletion = true
+        completionGlance = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(self?.completionActivityDuration ?? 4)) }
+            catch { return }
+            self?.showsFocusCompletion = false
         }
     }
 
-    private func persistTimer() {
-        defaults.set(mode.rawValue, forKey: "Cove.focusMode")
-        defaults.set(duration, forKey: "Cove.focusDuration")
-        defaults.set(remaining, forKey: "Cove.focusRemaining")
-        defaults.set(deadline, forKey: "Cove.focusDeadline")
+    private var completionActivityDuration: Double {
+        let seconds = defaults.object(forKey: "Notch.timerActivityDuration") as? Int ?? 4
+        return Double(min(12, max(2, seconds)))
+    }
+
+    private func clearFocusCompletion() {
+        completionGlance?.cancel()
+        completionGlance = nil
+        showsFocusCompletion = false
+    }
+
+    private func storeFocus(_ session: FocusSession, at now: Date = .now) {
+        objectWillChange.send()
+        timerBoard.updatePrimary(session)
+        remaining = session.seconds(at: now)
+        scheduleClock()
+    }
+
+    /// Sleep when no timer is running, and wake at the next visible second or timer deadline.
+    private func scheduleClock(at now: Date = .now) {
+        clock?.invalidate()
+        clock = nil
+        let focusTick = deadline.map { end in end.addingTimeInterval(-Double(max(0, remaining - 1))) }
+        guard let next = [focusTick, timerBoard.nextDeadline].compactMap({ $0 }).min() else { return }
+        let interval = max(0.025, next.timeIntervalSince(now))
+        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.catchUpTimers() }
+        }
+        timer.tolerance = min(0.04, interval * 0.1)
+        RunLoop.main.add(timer, forMode: .common)
+        clock = timer
+    }
+
+    func catchUpTimers(at now: Date = .now) {
+        tickFocus(at: now)
+        let finishedNamed = timerBoard.finishExpired(at: now)
+        if !finishedNamed.isEmpty {
+            showTimerCompletion()
+            for timer in finishedNamed { alerts.completeNamedTimer(timer) }
+        }
+        scheduleClock(at: now)
     }
 
     func acceptFiles(_ providers: [NSItemProvider]) -> Bool {
@@ -421,6 +575,7 @@ final class CoveState: ObservableObject {
             identifiers.first(where: { provider.hasItemConformingToTypeIdentifier($0) }).map { (provider, $0) }
         }
         guard !matching.isEmpty else { return false }
+        dropAcceptance &+= 1
         let revision = shelfRevision
         let batch = DispatchGroup()
         var urls = [URL?](repeating: nil, count: matching.count)
@@ -442,7 +597,7 @@ final class CoveState: ObservableObject {
         return true
     }
 
-    static func isShelfURL(_ url: URL) -> Bool {
+    nonisolated static func isShelfURL(_ url: URL) -> Bool {
         url.isFileURL || (["http", "https"].contains(url.scheme?.lowercased() ?? "") && url.host != nil &&
             url.user == nil && url.password == nil)
     }
@@ -458,7 +613,7 @@ final class CoveState: ObservableObject {
         shelfFeedbackTask?.cancel()
         shelfMessage = failed > 0 ? (failed == 1 ? "1 item couldn’t be added." : "\(failed) items couldn’t be added.") : nil
         shelfReceipt = !added.isEmpty ? (added.count == 1 ? "Added 1 item" : "Added \(added.count) items") :
-            failed == 0 ? "Already on Shelf" : nil
+            failed == 0 ? "Already in Drop Box" : nil
         shelfFeedbackTask = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(2.6)) }
             catch { return }
@@ -512,130 +667,4 @@ struct AgendaCalendar: Identifiable {
     let id: String
     let title: String
     let writable: Bool
-}
-
-final class AgendaStore: ObservableObject {
-    private let store = EKEventStore()
-    @Published private(set) var status = EKEventStore.authorizationStatus(for: .event)
-    @Published private(set) var events: [AgendaEvent] = []
-    @Published private(set) var upcoming: [AgendaEvent] = []
-    @Published private(set) var requestFailed = false
-    @Published private(set) var requesting = false
-    @Published private(set) var calendars: [AgendaCalendar] = []
-    @Published private(set) var eventDays: Set<Date> = []
-    @Published var calendarID = "" { didSet { if calendarID != oldValue { reload() } } }
-    @Published var date = Date() { didSet { reload() } }
-    private var changeObserver: AnyCancellable?
-    private var refreshClock: AnyCancellable?
-
-    init() {
-        changeObserver = NotificationCenter.default.publisher(for: .EKEventStoreChanged, object: store)
-            .receive(on: RunLoop.main).sink { [weak self] _ in self?.reload() }
-        refreshClock = Timer.publish(every: 60, on: .main, in: .common).autoconnect().sink { [weak self] _ in
-            guard let self, self.connected else { return }
-            self.refreshUpcoming()
-        }
-        reload()
-    }
-
-    var connected: Bool { status == .fullAccess }
-    var today: Bool { Calendar.current.isDateInToday(date) }
-
-    func reload() {
-        status = EKEventStore.authorizationStatus(for: .event)
-        guard connected else { events = []; upcoming = []; return }
-        requestFailed = false
-        calendars = store.calendars(for: .event).map {
-            AgendaCalendar(id: $0.calendarIdentifier, title: $0.title, writable: $0.allowsContentModifications)
-        }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-        let calendar = Calendar.current
-        let start = calendar.startOfDay(for: date)
-        guard let end = calendar.date(byAdding: .day, value: 1, to: start) else { return }
-        events = readEvents(from: start, to: end)
-        if let month = calendar.dateInterval(of: .month, for: date) {
-            let monthEvents = readEvents(from: month.start, to: month.end)
-            var days = Set<Date>()
-            for event in monthEvents {
-                var day = calendar.startOfDay(for: max(event.start, month.start))
-                while day < min(event.end, month.end) {
-                    days.insert(day)
-                    guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
-                    day = next
-                }
-            }
-            eventDays = days
-        }
-        refreshUpcoming()
-    }
-
-    private func refreshUpcoming() {
-        let now = Date.now
-        upcoming = readEvents(from: now, to: now.addingTimeInterval(7 * 86_400)).filter { $0.end > now }
-    }
-
-    private func readEvents(from start: Date, to end: Date) -> [AgendaEvent] {
-        let chosen = calendarID.isEmpty ? nil : store.calendar(withIdentifier: calendarID).map { [$0] }
-        let predicate = store.predicateForEvents(withStart: start, end: end, calendars: chosen)
-        return store.events(matching: predicate).enumerated().map { index, event in
-            AgendaEvent(id: "\(event.eventIdentifier ?? "")-\(index)", title: event.title ?? "Untitled event",
-                        start: event.startDate, end: event.endDate, allDay: event.isAllDay,
-                        meetingURL: Self.meetingLink(for: event), color: event.calendar.cgColor,
-                        calendarName: event.calendar.title, location: event.location)
-        }.sorted { $0.start < $1.start }
-    }
-
-    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-
-    private static func meetingLink(for event: EKEvent) -> URL? {
-        let text = [event.location, event.notes].compactMap { $0 }.joined(separator: " ")
-        let links = linkDetector?.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap(\.url) ?? []
-        let meetingHosts = ["zoom.us", "meet.google.com", "teams.microsoft.com", "teams.live.com", "webex.com", "facetime.apple.com"]
-        return ([event.url].compactMap { $0 } + links).first { url in
-            guard url.scheme == "https", let host = url.host?.lowercased() else { return false }
-            return meetingHosts.contains { host == $0 || host.hasSuffix("." + $0) }
-        }
-    }
-
-    @discardableResult
-    func create(title: String, start: Date, duration: Int, calendarID: String = "") -> Bool {
-        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard connected, !clean.isEmpty, (5...480).contains(duration),
-              let calendar = calendarID.isEmpty ? store.defaultCalendarForNewEvents : store.calendar(withIdentifier: calendarID),
-              calendar.allowsContentModifications else { return false }
-        let event = EKEvent(eventStore: store)
-        event.calendar = calendar
-        event.title = clean
-        event.startDate = start
-        event.endDate = start.addingTimeInterval(Double(duration * 60))
-        do {
-            try store.save(event, span: .thisEvent)
-            date = start
-            return true
-        } catch { return false }
-    }
-
-    func openCalendar() {
-        if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.iCal") {
-            NSWorkspace.shared.open(app)
-        }
-    }
-
-    func connect() {
-        guard !requesting else { return }
-        if status == .denied || status == .restricted {
-            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") {
-                NSWorkspace.shared.open(url)
-            }
-            return
-        }
-        requestFailed = false
-        requesting = true
-        store.requestFullAccessToEvents { [weak self] _, error in
-            DispatchQueue.main.async {
-                self?.requesting = false
-                self?.requestFailed = error != nil
-                self?.reload()
-            }
-        }
-    }
 }

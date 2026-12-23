@@ -4,34 +4,32 @@ import SwiftUI
 struct HomeView: View {
     @ObservedObject var state: CoveState
     let edit: () -> Void
+    var settings: () -> Void = {}
+    var immersive: () -> Void = {}
+    @State private var showsWorkspace = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 7) {
-            HomeComposition(state: state, layout: state.homeLayout)
-            Menu {
-                ForEach(state.homeLayouts.layouts) { layout in
-                    Button {
-                        state.homeLayouts.selected = layout.id
-                    } label: {
-                        if layout.id == state.homeLayouts.selected { Label(layout.name, systemImage: "checkmark") }
-                        else { Text(layout.name) }
+        HomeComposition(state: state, layout: state.homePresentationLayout, immersive: immersive)
+            .contextMenu {
+                Menu("Home Layout") {
+                    ForEach(state.homeLayouts.layouts) { layout in
+                        Button {
+                            state.homeLayouts.selected = layout.id
+                        } label: {
+                            if layout.id == state.homeLayouts.selected { Label(layout.name, systemImage: "checkmark") }
+                            else { Text(layout.name) }
+                        }
                     }
                 }
-                Divider()
                 Button("Edit Home…", action: edit)
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 21, height: 22)
-                    .background(.white.opacity(0.075), in: Circle())
+                if state.workspaceEnabled { Button("Workspace") { showsWorkspace = true } }
+                Divider()
+                Button("Settings…", action: settings)
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .accessibilityLabel("Home layouts")
-            .help("Home layouts and editing")
+        .popover(isPresented: $showsWorkspace, arrowEdge: .bottom) {
+            WorkspaceView(store: state.workspace).frame(width: 450, height: 245).padding(10)
+                .preferredColorScheme(.dark)
         }
-        .contextMenu { Button("Edit Home…", action: edit) }
         .onChange(of: state.homeLayout.contains(.reminders), initial: true) { _, visible in
             state.reminders.setVisible(visible, from: .home)
         }
@@ -41,49 +39,66 @@ struct HomeView: View {
 
 struct HomeComposition: View {
     @ObservedObject var state: CoveState
+    @ObservedObject private var agenda: AgendaStore
     let layout: HomeLayout
-    var interactive = true
+    let interactive: Bool
+    var immersive: () -> Void
+    @Environment(\.notchMotionReduced) private var reduceMotion
+    private var availableMedia: Bool { state.hasMediaSession || !interactive }
+    private var agendaHasEvents: Bool { !agenda.upcoming.isEmpty || !interactive }
+
+    init(state: CoveState, layout: HomeLayout, interactive: Bool = true, immersive: @escaping () -> Void = {}) {
+        self.state = state
+        self.agenda = state.agenda
+        self.layout = layout
+        self.interactive = interactive
+        self.immersive = immersive
+    }
 
     var body: some View {
         if layout.columns.isEmpty {
-            EmptyNotice(icon: "house", title: "Home is empty", detail: "Choose widgets in Edit Home.")
+            VStack(spacing: 5) {
+                Image(systemName: "house").foregroundStyle(muted)
+                Text("Choose widgets in Settings").font(.system(size: 11, weight: .medium)).foregroundStyle(paper)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             GeometryReader { geometry in
-                let separation = CGFloat(max(0, layout.columns.count - 1)) * 17 + 6
-                let columnsWidth = max(1, layout.idealWidth - (separation - 6))
-                let scale = min(1, (geometry.size.width - separation) / columnsWidth)
-                if scale >= 0.80 {
-                    row(scale: scale)
-                        .frame(maxWidth: .infinity, alignment: .center)
+                let metrics = layout.measured(mediaAvailable: availableMedia, agendaHasEvents: agendaHasEvents)
+                let scale = min(1, max(0.01, (geometry.size.width - 2) / metrics.width))
+                if scale >= 0.89 {
+                    row(scale: scale, height: metrics.height)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 } else {
-                    ScrollView(.horizontal) { row(scale: 0.88) }
+                    ScrollView(.horizontal) { row(scale: 0.92, height: metrics.height) }
                         .scrollIndicators(.visible)
+                        .defaultScrollAnchor(.leading)
                 }
             }
+            .animation(reduceMotion ? nil : NotchMotion.selection, value: layout)
         }
     }
 
-    private func row(scale: CGFloat) -> some View {
-        HStack(spacing: 8) {
+    private func row(scale: CGFloat, height: CGFloat) -> some View {
+        HStack(alignment: .center, spacing: (HomeLayout.columnGap - 1) / 2) {
             ForEach(layout.columns.compactMap { $0.first }) { first in
                 if let index = layout.columnIndex(first.widget) {
                     if index > 0 {
-                        Rectangle().fill(.white.opacity(0.095)).frame(width: 1)
-                            .padding(.vertical, 12).accessibilityHidden(true)
+                        Capsule().fill(.white.opacity(0.085)).frame(width: 1, height: min(68, height * 0.72))
+                            .accessibilityHidden(true)
                     }
                     let column = layout.columns[index]
-                    VStack(spacing: 6) {
+                    VStack(spacing: HomeLayout.stackGap) {
                         ForEach(column) { tile in
-                            HomeTileView(state: state, tile: tile)
-                                .frame(maxHeight: .infinity)
+                            HomeTileView(state: state, tile: tile, interactive: interactive, immersive: immersive)
+                                .frame(height: layout.tileHeight(tile, mediaAvailable: availableMedia, agendaHasEvents: agendaHasEvents))
                         }
                     }
-                    .frame(width: (column.map(\.width).max() ?? 112) * scale, alignment: .top)
+                    .frame(width: layout.columnWidth(column, mediaAvailable: availableMedia, agendaHasEvents: agendaHasEvents) * scale)
+                    .frame(height: height, alignment: first.widget == .agenda ? .top : .center)
                 }
             }
         }
-        .padding(.horizontal, 3)
-        .padding(.vertical, 4)
         .allowsHitTesting(interactive)
     }
 }
@@ -91,24 +106,30 @@ struct HomeComposition: View {
 private struct HomeTileView: View {
     @ObservedObject var state: CoveState
     let tile: HomeLayout.Tile
+    let interactive: Bool
+    let immersive: () -> Void
+    @State private var showsControls = false
+    @State private var mediaSection: MediaSection = .player
 
     var body: some View {
         Group {
             if tile.size == .small {
-                if tile.widget == .focus { smallFocus }
-                else { shortcut(compact: true) }
+                smallTile
             } else {
                 switch tile.widget {
-                case .media: HomeNowPlaying(media: state.media, queue: state.localQueue, artworkTint: state.advanced.options.artworkTint, open: open)
+                case .media: HomeNowPlaying(media: state.media, queue: state.localQueue,
+                                            artworkTint: state.advanced.options.artworkTint,
+                                            baseTint: state.experience.accentColor, open: open)
                 case .agenda: HomeAgenda(agenda: state.agenda, open: open)
                 case .month: HomeMonth(agenda: state.agenda, open: open)
-                case .focus: focus
+                case .focus, .timer: timer
                 case .weather: HomeWeather(weather: state.weather, open: open)
                 case .notes: HomeNotes(workspace: state.workspace, open: open)
                 case .reminders: HomeReminders(store: state.reminders, open: open)
                 case .system: HomeSystem(open: open)
-                case .timer: HomeTimers(store: state.timerBoard, open: open)
-                case .clipboard: HomeCount(workspace: state.workspace, open: open)
+                case .clipboard: HomeClipboard(workspace: state.workspace, open: open)
+                case .camera where showsControls && tile.size == .wide:
+                    CameraMirror(expanded: state.expanded, dismiss: { showsControls = false })
                 case .awake: HomeAwake(store: state.awake, open: open)
                 case .agents: AgentStatusView(compact: true, open: open)
                 default: shortcut(compact: false)
@@ -116,52 +137,98 @@ private struct HomeTileView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .popover(isPresented: Binding(
+            get: { showsControls && !(tile.widget == .camera && tile.size == .wide) },
+            set: { showsControls = $0 }), arrowEdge: .bottom) {
+                widgetControls
+                    .padding(11)
+                    .preferredColorScheme(.dark)
+                    .foregroundStyle(paper)
+        }
     }
 
-    private func open() { state.openWidget(tile.widget) }
-
-    private var smallFocus: some View {
-        HStack(spacing: 5) {
-            VStack(alignment: .leading, spacing: 2) {
-                HomeHeading("Focus", icon: tile.widget.icon, tint: peach, action: open)
-                Text(state.timeText).font(.system(size: 12, weight: .medium, design: .monospaced)).foregroundStyle(peach)
-            }
-            Spacer(minLength: 0)
-            IconAction(state.timerRunning ? "Pause focus" : "Start focus",
-                       icon: state.timerRunning ? "pause.fill" : "play.fill", diameter: 21, action: state.toggleTimer)
+    private func open() {
+        guard interactive else { return }
+        switch tile.widget {
+        case .agenda, .month: state.showCalendarDetail(tile.widget)
+        case .shelf: state.showPage(.dropBox)
+        default: showsControls = true
         }
-        .padding(.horizontal, 5)
-        .frame(maxHeight: .infinity)
     }
 
-    private var focus: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                HomeHeading("Focus", icon: tile.widget.icon, tint: peach, action: open)
-                Spacer(minLength: 0)
-                if state.mode != .focus {
-                    Text(state.mode.rawValue).font(.system(size: 9)).foregroundStyle(muted)
-                }
-            }
-            Spacer(minLength: 0)
-            Text(state.timeText).font(.system(size: 26, weight: .medium, design: .rounded))
-                .monospacedDigit().foregroundStyle(peach)
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.13))
-                    Capsule().fill(peach).frame(width: geometry.size.width * min(1, max(0, state.progress)))
-                }
-            }.frame(height: 3)
-                .accessibilityLabel("Focus progress")
-                .accessibilityValue(state.progress.formatted(.percent.precision(.fractionLength(0))))
-            HStack(spacing: 6) {
-                IconAction(state.timerRunning ? "Pause focus" : "Start focus",
-                           icon: state.timerRunning ? "pause.fill" : "play.fill", diameter: 23, action: state.toggleTimer)
-                IconAction("Reset focus timer", icon: "arrow.counterclockwise", diameter: 23, action: state.resetTimer)
-            }
+    @ViewBuilder private var widgetControls: some View {
+        switch tile.widget {
+        case .media:
+            MediaView(media: state.media, queue: state.localQueue, preferences: state.advanced,
+                      section: $mediaSection, immersive: immersive)
+                .frame(width: 330, height: mediaSection == .player ? 148 : 245)
+        case .timer, .focus:
+            FocusTimerView(state: state, size: .wide, prominent: true)
+                .frame(width: 270)
+        case .camera:
+            CameraMirror(expanded: showsControls && state.expanded, dismiss: { showsControls = false })
+                .frame(width: 290, height: 195)
+        case .clipboard:
+            ClipboardPanel(store: state.workspace).frame(width: 420, height: 210)
+        case .notes:
+            QuickNotes(store: state.workspace).frame(width: 330, height: 190)
+        case .weather:
+            NotchWeatherView(store: state.weather).frame(width: 310, height: 175)
+        case .system:
+            SystemView(weather: state.weather, expanded: showsControls).frame(width: 390, height: 230)
+        case .awake:
+            StayAwakeView(store: state.awake).frame(width: 260, height: 125)
+        case .agents:
+            AgentStatusView().frame(width: 330, height: 200)
+        case .tools:
+            QuickToolsView().frame(width: 350, height: 210)
+        case .shortcuts:
+            ShortcutsView().frame(width: 350, height: 200)
+        case .reminders:
+            RemindersPanel(store: state.reminders).frame(width: 350, height: 210)
+        case .agenda, .month, .shelf: EmptyView()
         }
-        .padding(.horizontal, 3)
-        .padding(.vertical, 2)
+    }
+
+    private var timer: some View {
+        FocusTimerView(state: state, size: tile.size, interactive: interactive)
+            .frame(maxHeight: .infinity)
+    }
+
+    private var smallTile: some View {
+        Button(action: open) {
+            Group {
+                if tile.widget == .camera {
+                    DashboardGlyph(widget: .camera, side: 40)
+                } else {
+                    VStack(spacing: 3) {
+                        if tile.widget == .focus || tile.widget == .timer {
+                            Image(systemName: tile.widget.icon).font(.system(size: 12, weight: .semibold))
+                            Text(state.timeText).contentTransition(.numericText())
+                        } else {
+                            Image(systemName: tile.widget.icon).font(.system(size: 15, weight: .semibold))
+                            Text(tile.widget.title)
+                        }
+                    }
+                    .font(.system(size: 9, weight: .semibold)).monospacedDigit()
+                    .foregroundStyle(tile.widget.tint)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .padding(.horizontal, 3)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(LinearGradient(colors: [.white.opacity(0.095), .white.opacity(0.035)],
+                                          startPoint: .top, endPoint: .bottom))
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        }
+        .buttonStyle(NotchButtonStyle(radius: 11))
+        .help(tile.widget.title)
+        .accessibilityLabel(tile.widget.title)
+        .accessibilityValue(tile.widget == .timer ? state.timeText : "")
     }
 
     private func shortcut(compact: Bool) -> some View {
@@ -232,72 +299,105 @@ private struct HomeNowPlaying: View {
     @ObservedObject var media: MediaStore
     @ObservedObject var queue: LocalPlaybackQueue
     let artworkTint: Bool
+    var baseTint = accent
     let open: () -> Void
     @AppStorage("Notch.mediaArtwork") private var showsArtwork = true
     @AppStorage("Notch.mediaIndicator") private var showsIndicator = true
     @State private var seekDraft: Double?
+    @Environment(\.notchIsClosing) private var isClosing
     private var local: Bool { queue.playing || !media.live && queue.current != nil }
     private var playing: Bool { local ? queue.playing : media.track?.playing == true }
     private var title: String? { local ? queue.current?.title : media.track?.title }
     private var artist: String? { local ? queue.current?.artist : media.track?.artist }
-    private var duration: Double { local ? queue.duration : media.canSeek ? media.track?.duration ?? 0 : 0 }
-    private var tint: Color { !local && artworkTint ? media.artworkAccent.map(Color.init(nsColor:)) ?? accent : accent }
+    private var duration: Double { local ? queue.duration : media.track?.duration ?? 0 }
+    private var tint: Color { !local && artworkTint ? media.artworkAccent.map(Color.init(nsColor:)) ?? baseTint : baseTint }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        if title == nil {
             Button(action: open) {
-                HStack(spacing: 8) {
-                    if showsArtwork { NotchArtwork(image: local ? queue.artwork : media.artwork, size: 44, radius: 9) }
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(title ?? "Now Playing").font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                        if let artist, !artist.isEmpty { Text(artist).font(.system(size: 11)).foregroundStyle(muted).lineLimit(1) }
-                        else if title == nil { Text("No active playback").font(.system(size: 10)).foregroundStyle(muted) }
+                HStack(spacing: 7) {
+                    Image(systemName: "waveform").font(.system(size: 14, weight: .semibold)).foregroundStyle(tint)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Now Playing").font(.system(size: 11, weight: .semibold))
+                        Text(media.connectionIssue ?? "Idle").font(.system(size: 9)).foregroundStyle(muted).lineLimit(2)
                     }
-                    Spacer(minLength: 0)
-                    if showsIndicator && title != nil { PlaybackMark(playing: playing, color: tint) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(NotchButtonStyle(radius: 9))
+            .buttonStyle(NotchButtonStyle(radius: 8))
+            .accessibilityLabel("Now Playing, " + (media.connectionIssue ?? "idle"))
             .help("Open Now Playing")
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                Button(action: open) {
+                    HStack(spacing: 8) {
+                        if showsArtwork { NotchArtwork(image: local ? queue.artwork : media.artwork, size: 40, radius: 9) }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(title ?? "Now Playing").font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                            if let artist, !artist.isEmpty { Text(artist).font(.system(size: 11)).foregroundStyle(muted).lineLimit(1) }
+                        }
+                        Spacer(minLength: 0)
+                        if showsIndicator && title != nil { PlaybackMark(playing: playing, color: tint) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(NotchButtonStyle(radius: 9))
+                .help("Open Now Playing")
 
-            if duration > 0 {
-                TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-                    let position = min(duration, max(0, seekDraft ?? (local ? queue.elapsed : media.elapsedPosition())))
-                    HStack(spacing: 5) {
-                        Text(TimerBoardStore.display(Int(position))).frame(minWidth: 27, alignment: .leading)
-                        PlaybackScrubber(fraction: position / duration, keyboardStep: min(1, 5 / duration), color: tint) { fraction, done in
-                            if done {
-                                if local { queue.seek(duration * fraction) }
-                                else { media.seek(to: duration * fraction) }
-                                seekDraft = nil
-                            } else { seekDraft = duration * fraction }
-                        }.accessibilityLabel("Playback position")
-                        Text("−" + TimerBoardStore.display(Int(duration - position))).frame(minWidth: 29, alignment: .trailing)
+                if duration > 0 {
+                    TimelineView(.animation(minimumInterval: 0.25, paused: !playing || isClosing)) { _ in
+                        let canSeek = local || media.canSeek
+                        let elapsed = local ? queue.elapsed : media.elapsedPosition()
+                        let position = min(duration, max(0, (canSeek ? seekDraft : nil) ?? elapsed))
+                        HStack(spacing: 5) {
+                            Text(TimerBoardStore.display(Int(position))).frame(minWidth: 27, alignment: .leading)
+                            if canSeek {
+                                PlaybackScrubber(fraction: position / duration, keyboardStep: min(1, 5 / duration), color: tint) { fraction, done in
+                                    if done {
+                                        if local { queue.seek(duration * fraction) }
+                                        else { media.seek(to: duration * fraction) }
+                                        seekDraft = nil
+                                    } else { seekDraft = duration * fraction }
+                                }.accessibilityLabel("Playback position")
+                            } else {
+                                ProgressView(value: position, total: duration)
+                                    .tint(tint)
+                                    .accessibilityLabel("Playback progress")
+                            }
+                            Text("−" + TimerBoardStore.display(Int(ceil(duration - position)))).frame(minWidth: 29, alignment: .trailing)
+                        }
+                        .font(.system(size: 9, weight: .medium, design: .monospaced)).foregroundStyle(muted)
                     }
-                    .font(.system(size: 9, weight: .medium, design: .monospaced)).foregroundStyle(muted)
                 }
-            }
-            if title != nil {
-                HStack(spacing: 8) {
-                    IconAction("Previous track", icon: "backward.fill", diameter: 25) {
-                        if local { queue.restart() } else { media.send(.previous) }
+                if title != nil {
+                    HStack(spacing: 8) {
+                        if local || media.supports(.previous) {
+                            NotchTransportButton("Previous track", symbol: "backward.fill", compact: true) {
+                                media.send(.previous, local: local ? queue : nil)
+                            }
+                        }
+                        if local || media.supports(.toggle) {
+                            NotchTransportButton(playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill",
+                                                 primary: true, compact: true) {
+                                media.send(.toggle, local: local ? queue : nil)
+                            }
+                        }
+                        if local || media.supports(.next) {
+                            NotchTransportButton("Next track", symbol: "forward.fill", compact: true) {
+                                media.send(.next, local: local ? queue : nil)
+                            }.disabled(local && queue.order.upcoming.isEmpty)
+                        }
                     }
-                    IconAction(playing ? "Pause" : "Play", icon: playing ? "pause.fill" : "play.fill", diameter: 29) {
-                        if local { queue.toggle() } else { media.send(.toggle) }
-                    }
-                    IconAction("Next track", icon: "forward.fill", diameter: 25) {
-                        if local { queue.skip() } else { media.send(.next) }
-                    }.disabled(local && queue.order.upcoming.isEmpty)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            .padding(.vertical, 2)
+            .onChange(of: media.track?.id) { _, _ in seekDraft = nil }
+            .onChange(of: queue.current?.id) { _, _ in seekDraft = nil }
         }
-        .padding(.vertical, 3)
-        .onChange(of: media.track?.id) { _, _ in seekDraft = nil }
-        .onChange(of: queue.current?.id) { _, _ in seekDraft = nil }
     }
 }
 
@@ -306,42 +406,81 @@ private struct HomeAgenda: View {
     let open: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                HomeHeading("Agenda", icon: "calendar", tint: DashboardWidget.agenda.tint, action: open)
-                Spacer(minLength: 0)
-                Text(Date.now, format: .dateTime.weekday(.abbreviated).day())
-                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(muted)
-            }
-            if !agenda.connected {
-                Button("Open Calendar widget", action: open).buttonStyle(.borderless)
-                    .foregroundStyle(accent).font(.system(size: 11))
-            } else if agenda.upcoming.isEmpty {
-                Text("No upcoming events").font(.system(size: 11)).foregroundStyle(muted)
-            } else {
-                ForEach(agenda.upcoming.prefix(3)) { event in
-                    Button {
-                        agenda.date = event.start
-                        open()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Circle().fill(event.color.map { Color(cgColor: $0) } ?? accent).frame(width: 5, height: 5)
-                            Text(event.title).lineLimit(1)
-                            Spacer(minLength: 1)
-                            Text(event.allDay ? "All day" : event.start.formatted(.dateTime.hour().minute()))
-                                .foregroundStyle(muted).font(.system(size: 9, design: .monospaced)).lineLimit(1)
-                        }
-                        .font(.system(size: 11, weight: .medium))
-                        .padding(.horizontal, 6).frame(height: 21)
-                        .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 5))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(NotchButtonStyle(radius: 5))
+        let date = Date.now.formatted(.dateTime.weekday(.abbreviated).day())
+        VStack(alignment: .leading, spacing: 3) {
+            Button(action: open) {
+                HStack(spacing: 5) {
+                    Image(systemName: "calendar").foregroundStyle(DashboardWidget.agenda.tint)
+                    Text(date).foregroundStyle(paper)
                 }
+                .font(.system(size: 11, weight: .semibold))
+                .frame(height: 20)
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 0)
+            .buttonStyle(NotchButtonStyle(radius: 5))
+            .help("Open Calendar")
+            .accessibilityLabel("Calendar")
+            .accessibilityValue(date)
+            if !agenda.connected {
+                Button(action: agenda.connect) {
+                    HStack(spacing: 4) {
+                        Text(agenda.requestFailed ? "Retry Calendar…" : agenda.accessActionTitle).lineLimit(2)
+                        Image(systemName: "arrow.up.right").font(.system(size: 8, weight: .semibold))
+                    }
+                    .foregroundStyle(muted)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(NotchButtonStyle(radius: 5))
+                .font(.system(size: 11, weight: .medium))
+                .disabled(agenda.requesting)
+                Spacer(minLength: 0)
+            } else {
+                if agenda.upcoming.isEmpty {
+                    Text("No upcoming events")
+                        .font(.system(size: 10)).foregroundStyle(muted).frame(height: 16)
+                } else {
+                    ForEach(agenda.upcoming.prefix(3)) { event in
+                        eventRow(event)
+                    }
+                }
+                Button {
+                    agenda.wantsComposer = true
+                    open()
+                } label: {
+                    Label("Add Event", systemImage: "plus")
+                        .font(.system(size: 10, weight: .medium))
+                        .frame(maxWidth: .infinity).frame(height: 17)
+                        .background(.white.opacity(0.07), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(NotchButtonStyle(radius: 9))
+                .help("Create a calendar event")
+            }
         }
         .padding(.horizontal, 3)
+    }
+
+    private func eventRow(_ event: AgendaEvent) -> some View {
+        Button {
+            agenda.date = event.start
+            open()
+        } label: {
+            HStack(spacing: 5) {
+                Circle().strokeBorder(event.color.map { Color(cgColor: $0) } ?? accent, lineWidth: 1.4)
+                    .frame(width: 8, height: 8).accessibilityHidden(true)
+                Text(event.title).lineLimit(1)
+                Spacer(minLength: 1)
+                Text(event.allDay ? "All day" : event.start.formatted(.dateTime.hour().minute()))
+                    .foregroundStyle(muted).font(.system(size: 9, design: .monospaced)).fixedSize()
+            }
+            .font(.system(size: 10.5, weight: .medium))
+            .padding(.horizontal, 5).frame(height: 17)
+            .background(.white.opacity(0.075), in: RoundedRectangle(cornerRadius: 5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(NotchButtonStyle(radius: 5))
+        .help(event.title)
     }
 }
 
@@ -422,9 +561,10 @@ private struct HomeNotes: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HomeHeading("Notes", icon: "note.text", tint: DashboardWidget.notes.tint, action: open)
-            let text = workspace.notes.first(where: \.pinned)?.body ?? workspace.note
-            Text(text.isEmpty ? "Open Notes to write." : text)
-                .font(.system(size: 11)).foregroundStyle(muted).lineLimit(4)
+            TextField("Write a note…", text: $workspace.note, axis: .vertical)
+                .font(.system(size: 11)).foregroundStyle(paper)
+                .textFieldStyle(.plain).lineLimit(1...3)
+                .accessibilityLabel("Quick note")
             Spacer(minLength: 0)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -473,45 +613,23 @@ private struct HomeSystem: View {
     }
 }
 
-private struct HomeTimers: View {
-    @ObservedObject var store: TimerBoardStore
-    let open: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HomeHeading("Timers", icon: "timer", tint: peach, action: open)
-            if store.timers.isEmpty {
-                Text("No timers").font(.system(size: 11)).foregroundStyle(muted)
-            }
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                ForEach(store.timers.prefix(2)) { timer in
-                    HStack(spacing: 5) {
-                        Text(timer.title).lineLimit(1)
-                        Spacer(minLength: 0)
-                        Text(TimerBoardStore.display(timer.seconds(at: context.date)))
-                            .monospacedDigit().foregroundStyle(peach)
-                        IconAction(timer.deadline == nil ? "Start timer" : "Pause timer",
-                                   icon: timer.deadline == nil ? "play.fill" : "pause.fill", diameter: 19) {
-                            store.toggle(timer.id)
-                        }
-                    }.font(.system(size: 10))
-                }
-            }
-            Spacer(minLength: 0)
-        }
-    }
-}
-
-private struct HomeCount: View {
+private struct HomeClipboard: View {
     @ObservedObject var workspace: WorkspaceStore
     let open: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HomeHeading("Clipboard", icon: "clipboard", tint: DashboardWidget.clipboard.tint, action: open)
-            Text(workspace.clips.count == 1 ? "1 clip" : "\(workspace.clips.count.formatted()) clips").font(.system(size: 14, weight: .semibold))
-            if let clip = workspace.clips.first {
-                Text(clip.category.rawValue).font(.system(size: 10)).foregroundStyle(muted)
+            if workspace.clips.isEmpty {
+                Text("No clips yet").font(.system(size: 11)).foregroundStyle(muted)
+            }
+            ForEach(workspace.clips.prefix(3)) { clip in
+                Button { workspace.copy(clip) } label: {
+                    Label(clip.text.isEmpty ? clip.category.rawValue : clip.text, systemImage: "document.on.document")
+                        .font(.system(size: 10)).lineLimit(1).padding(.vertical, 2)
+                }
+                .buttonStyle(NotchButtonStyle(radius: 5))
+                .help("Copy clip")
             }
             Spacer(minLength: 0)
         }.frame(maxWidth: .infinity, alignment: .leading)

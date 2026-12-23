@@ -3,6 +3,7 @@ import SwiftUI
 
 enum DashboardWidget: String, Codable, CaseIterable, Identifiable {
     case media, agenda, weather, notes, focus, camera, clipboard, shelf, system, shortcuts, awake, agents, tools, reminders, timer, month
+    static let visibleCases = allCases.filter { $0 != .focus }
     var id: Self { self }
     var homeSizes: [HomeWidgetSize] {
         self == .media || self == .agenda || self == .month ? [.regular, .wide] : HomeWidgetSize.allCases
@@ -14,11 +15,11 @@ enum DashboardWidget: String, Codable, CaseIterable, Identifiable {
         case .weather: "Weather"
         case .notes: "Notes"
         case .focus: "Focus"
-        case .timer: "Timers"
+        case .timer: "Timer"
         case .month: "Month"
         case .camera: "Camera"
         case .clipboard: "Clipboard"
-        case .shelf: "File Shelf"
+        case .shelf: "Drop Box"
         case .system: "System Monitor"
         case .shortcuts: "Shortcuts"
         case .awake: "Stay Awake"
@@ -38,7 +39,7 @@ enum DashboardWidget: String, Codable, CaseIterable, Identifiable {
         case .month: "calendar"
         case .camera: "camera.fill"
         case .clipboard: "clipboard"
-        case .shelf: "folder.fill"
+        case .shelf: "tray.fill"
         case .system: "chart.xyaxis.line"
         case .shortcuts: "square.stack"
         case .awake: "cup.and.saucer"
@@ -59,8 +60,10 @@ enum DashboardWidget: String, Codable, CaseIterable, Identifiable {
     var tint: Color {
         switch self {
         case .agenda, .month: Color(red: 1, green: 0.46, blue: 0.45)
-        case .media, .focus, .camera: Color(red: 0.72, green: 0.63, blue: 1)
-        case .weather, .notes, .awake, .timer: Color(red: 1, green: 0.80, blue: 0.39)
+        case .focus: FocusMode.focus.tint
+        case .media, .camera: Color(red: 0.72, green: 0.63, blue: 1)
+        case .timer: FocusMode.timerTint
+        case .weather, .notes, .awake: Color(red: 1, green: 0.80, blue: 0.39)
         case .shelf, .tools: Color(red: 0.55, green: 0.74, blue: 1)
         case .clipboard, .system: Color(red: 0.52, green: 0.87, blue: 0.76)
         case .shortcuts, .agents, .reminders: Color(red: 0.88, green: 0.87, blue: 1)
@@ -80,21 +83,35 @@ struct DashboardLayout: Codable, Equatable {
     var pages: [[Tile]]
 
     static let standard = Self(pages: [
-        [.media, .agenda, .weather, .notes, .focus, .camera, .clipboard, .tools, .agents, .shelf].map { Tile(widget: $0) },
+        [.media, .agenda, .weather, .notes, .timer, .camera, .clipboard, .tools, .agents, .shelf].map { Tile(widget: $0) },
         [.system, .shortcuts, .awake, .reminders].map { Tile(widget: $0) }, []
     ])
 
     static let essentials = Self(pages: [
-        [.media, .agenda, .focus, .shelf, .clipboard, .reminders].map { Tile(widget: $0) }, [], []
+        [.media, .agenda, .timer, .shelf, .clipboard, .reminders].map { Tile(widget: $0) }, [], []
     ])
 
+    var isValid: Bool {
+        let ids = pages.flatMap { $0.map(\.widget) }
+        return pages.count == Self.pageCount && Set(ids).count == ids.count &&
+            pages.allSatisfy { $0.reduce(0) { $0 + ($1.wide ? 2 : 1) } <= Self.capacity }
+    }
+
     static func load(_ data: Data?) -> Self {
-        guard let data, let saved = try? JSONDecoder().decode(Self.self, from: data),
-              saved.pages.count == pageCount,
-              saved.pages.allSatisfy({ $0.reduce(0) { $0 + ($1.wide ? 2 : 1) } <= capacity }) else { return .standard }
-        let ids = saved.pages.flatMap { $0.map(\.widget) }
-        guard Set(ids).count == ids.count else { return .standard }
-        return saved
+        guard let data, let saved = try? JSONDecoder().decode(Self.self, from: data), saved.isValid else { return .standard }
+        return saved.migratingTimer()
+    }
+
+    func migratingTimer() -> Self {
+        var usedTimer = false
+        return Self(pages: pages.map { page in
+            page.compactMap { tile in
+                guard tile.widget == .focus || tile.widget == .timer else { return tile }
+                guard !usedTimer else { return nil }
+                usedTimer = true
+                return Tile(widget: .timer, wide: tile.wide)
+            }
+        })
     }
 
     @discardableResult
@@ -135,42 +152,89 @@ struct DashboardIcon: View {
     let tile: DashboardLayout.Tile
     var unit: CGFloat = 74
     var highlighted = false
-    private var tileSide: CGFloat { min(43, unit * 0.69) }
-    private var tileRadius: CGFloat { tileSide * 0.26 }
+    var showsLabel = true
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var side: CGFloat { min(49, unit * 0.72) }
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: side * 0.27, style: .continuous) }
 
     var body: some View {
-        VStack(spacing: 5) {
-            Group {
-                if tile.widget == .agenda {
-                    Text(Date.now, format: .dateTime.day())
-                        .font(.system(size: tileSide * 0.45, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                } else {
-                    Image(systemName: tile.widget.icon)
-                        .font(.system(size: tileSide * 0.43, weight: .medium))
+        VStack(spacing: 6) {
+            DashboardGlyph(widget: tile.widget, side: side)
+                .frame(width: tile.wide ? side + unit : side, height: side)
+                .background {
+                    shape.fill(LinearGradient(colors: [Color(white: 0.21), Color(white: 0.095), .black],
+                                              startPoint: .topLeading, endPoint: .bottomTrailing))
+                    shape.fill(tile.widget.tint.opacity(highlighted ? 0.17 : 0.045))
                 }
+                .clipShape(shape)
+                .overlay {
+                    shape.strokeBorder(LinearGradient(colors: [.white.opacity(highlighted || contrast == .increased ? 0.38 : 0.21),
+                                                                .white.opacity(0.075)],
+                                                      startPoint: .top, endPoint: .bottom), lineWidth: 1)
+                }
+                .shadow(color: .black.opacity(0.22), radius: 3, y: 2)
+                .accessibilityHidden(true)
+
+            if showsLabel {
+                Text(tile.widget.title)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(paper)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
-            .foregroundStyle(LinearGradient(colors: [tile.widget.tint.opacity(0.96), tile.widget.tint.opacity(0.69)],
-                                            startPoint: .top, endPoint: .bottom))
-            .shadow(color: tile.widget.tint.opacity(0.21), radius: 6, y: 2)
-            .frame(width: tile.wide ? tileSide + unit : tileSide, height: tileSide)
-            .background {
-                RoundedRectangle(cornerRadius: tileRadius, style: .continuous)
-                    .fill(LinearGradient(colors: [tile.widget.tint.opacity(highlighted ? 0.34 : 0.22),
-                                                  Color(white: highlighted ? 0.15 : 0.09)],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: tileRadius, style: .continuous).strokeBorder(.white.opacity(highlighted ? 0.15 : 0.065))
-            }
-            .accessibilityHidden(true)
-            Text(tile.widget.title)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(paper.opacity(0.93))
-                .lineLimit(1)
         }
-        .frame(width: tile.wide ? unit * 2 + 8 : unit, height: tileSide + 20)
+        .frame(width: tile.wide ? unit * 2 + 8 : unit, height: side + (showsLabel ? 19 : 8))
         .contentShape(RoundedRectangle(cornerRadius: 12))
+        .accessibilityLabel(tile.widget.title)
+    }
+}
+
+struct DashboardGlyph: View {
+    let widget: DashboardWidget
+    let side: CGFloat
+
+    var body: some View {
+        switch widget {
+        case .agenda, .month:
+            VStack(spacing: 4) {
+                Rectangle().fill(LinearGradient(colors: [widget.tint, .red.opacity(0.72)],
+                                                 startPoint: .top, endPoint: .bottom))
+                    .frame(height: side * 0.24)
+                Text(Date.now, format: .dateTime.day())
+                    .font(.system(size: side * 0.46, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .monospacedDigit()
+                Spacer(minLength: 0)
+            }
+        case .notes:
+            VStack(spacing: 5) {
+                Rectangle().fill(widget.tint).frame(height: side * 0.20)
+                ForEach(0..<3) { index in
+                    Capsule().fill(.white.opacity(0.43)).frame(width: side * (index == 2 ? 0.37 : 0.59), height: 1.5)
+                }
+                Spacer(minLength: 0)
+            }
+        case .weather:
+            Image(systemName: "cloud.sun.fill")
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white.opacity(0.91), widget.tint)
+                .font(.system(size: side * 0.51, weight: .medium))
+        case .camera:
+            ZStack {
+                Circle().fill(.black).overlay { Circle().strokeBorder(.white.opacity(0.30), lineWidth: 1) }
+                Circle().fill(RadialGradient(colors: [widget.tint, .indigo, .black],
+                                              center: .topLeading, startRadius: 1, endRadius: side * 0.52))
+                    .padding(4)
+                Circle().fill(.white.opacity(0.90)).frame(width: 4, height: 4).offset(x: -5, y: -5)
+            }
+            .frame(width: side * 0.70, height: side * 0.70)
+        default:
+            Image(systemName: widget.icon)
+                .font(.system(size: side * 0.48, weight: .medium))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(widget.tint)
+        }
     }
 }
 
@@ -180,7 +244,7 @@ struct DashboardView: View {
     var editLibrary: () -> Void = {}
     var settings: (DashboardWidget) -> Void = { _ in }
     @State private var hovered: DashboardWidget?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.notchMotionReduced) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 6) {
@@ -202,7 +266,7 @@ struct DashboardView: View {
             }
             let layout = state.libraryLayout
             GeometryReader { geometry in
-                let unit = min(84, max(45, (geometry.size.width - 32) / 5))
+                let unit = min(86, max(34, (geometry.size.width - 36) / 5))
                 ScrollView {
                     VStack(spacing: 6) {
                         if layout.pages[state.dashboardPage].isEmpty {
@@ -211,10 +275,13 @@ struct DashboardView: View {
                         ForEach(Array(layout.rows(page: state.dashboardPage).enumerated()), id: \.offset) { _, row in
                             HStack(spacing: 8) {
                                 ForEach(row) { tile in
-                                    Button { state.openWidget(tile.widget) } label: {
-                                        DashboardIcon(tile: tile, unit: unit, highlighted: hovered == tile.widget)
+                                    Button { settings(tile.widget) } label: {
+                                        DashboardIcon(tile: tile, unit: unit, highlighted: hovered == tile.widget,
+                                                      showsLabel: state.experience.libraryLabels)
                                     }
                                     .buttonStyle(NotchButtonStyle(radius: 13))
+                                    .accessibilityLabel(tile.widget.title)
+                                    .help(tile.widget.title)
                                     .contextMenu {
                                         if state.homeLayout.contains(tile.widget) {
                                             Button("Remove from Home") { state.setOnHome(tile.widget, included: false) }
@@ -227,7 +294,7 @@ struct DashboardView: View {
                                         if inside { hovered = tile.widget }
                                         else if hovered == tile.widget { hovered = nil }
                                     }
-                                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hovered)
+                                    .animation(reduceMotion ? nil : NotchMotion.hover, value: hovered)
                                 }
                             }
                             .frame(maxWidth: .infinity)
@@ -239,10 +306,10 @@ struct DashboardView: View {
                 .id(state.dashboardPage)
                 .transition(.opacity)
             }
-            .animation(reduceMotion ? nil : NotchDesign.routeMotion, value: state.dashboardPage)
+            .animation(reduceMotion || state.experience.reduceMotion ? nil : NotchDesign.routeMotion, value: state.dashboardPage)
             .simultaneousGesture(DragGesture(minimumDistance: 36).onEnded { gesture in
                 let move = gesture.translation
-                guard abs(move.width) > 1.7 * abs(move.height) else { return }
+                guard state.experience.navigationGestures, abs(move.width) > 1.7 * abs(move.height) else { return }
                 state.dashboardPage = min(DashboardLayout.pageCount - 1,
                                           max(0, state.dashboardPage + (move.width < 0 ? 1 : -1)))
             })
@@ -327,7 +394,7 @@ struct DashboardEditor: View {
             }
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 137))]) {
-                    ForEach(DashboardWidget.allCases.filter {
+                    ForEach(DashboardWidget.visibleCases.filter {
                         (category == "All" || $0.category == category) &&
                             (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query))
                     }) { widget in
