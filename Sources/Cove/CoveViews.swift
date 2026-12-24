@@ -23,7 +23,6 @@ let accent = Color(red: 0.69, green: 0.80, blue: 1)
 struct CoveRoot: View {
     @ObservedObject var state: CoveState
     @ObservedObject var media: MediaStore
-    @ObservedObject var localPlayback: LocalPlaybackQueue
     let layout: DisplayLayout
     let open: () -> Void
     let close: () -> Void
@@ -32,7 +31,6 @@ struct CoveRoot: View {
     var editLibrary: () -> Void = {}
     var settings: () -> Void = {}
     var widgetSettings: (DashboardWidget) -> Void = { _ in }
-    var immersive: () -> Void = {}
     @AppStorage("Notch.mediaArtwork") private var playerArtwork = true
     @AppStorage("Notch.compactMediaArtwork") private var compactArtwork: Bool?
     private var showsArtwork: Bool { compactArtwork ?? playerArtwork }
@@ -56,13 +54,15 @@ struct CoveRoot: View {
             let target = state.frame(in: layout, presentation: state.expandedPresentation)
             let chrome = NotchChrome(bounds: CGRect(origin: .zero, size: geometry.size),
                                      compactHeight: layout.compactSize.height, expandedHeight: target.height,
-                                     previewHeight: state.expanded ? 0 : NotchInteraction.previewHeight)
+                                     previewHeight: state.expanded ? 0 : NotchInteraction.previewExtent)
             let shape = CoveSilhouette(capHeight: layout.capHeight, notched: layout.notchWidth != nil,
                                        radius: layout.radius, expansion: chrome.reveal)
-            let top = layout.capHeight + (state.homeDetail != nil ? 0 : isHome ? 3 : 4)
+            let dropBoxHeaderInCap = state.expanded && state.page == .dropBox &&
+                dropBoxHasCapClearance(width: target.width, cameraWidth: layout.notchWidth ?? 0)
+            let top = layout.capHeight + ((state.homeDetail != nil || dropBoxHeaderInCap) ? 0 : isHome ? 3 : 4)
             let content = CGSize(width: max(1, target.width - 2 * contentInset),
-                                 height: max(1, target.height - top - NotchChrome.dockReserve - 7))
-            let scale = chrome.contentFit(size: content, inset: contentInset, top: top, bottom: 7)
+                                 height: max(1, target.height - top - NotchChrome.dockReserve - (dropBoxHeaderInCap ? 4 : 7)))
+            let scale = chrome.contentFit(size: content, inset: contentInset, top: top, bottom: dropBoxHeaderInCap ? 4 : 7)
             // AppKit text and scroll views need an invertible transform even while hidden.
             let visibleScale = animationReduced ? 1 : max(0.05, scale)
             let canInteract = state.expanded && chrome.contentReveal > 0.75 && scale > 0.81
@@ -82,7 +82,8 @@ struct CoveRoot: View {
                         .frame(width: content.width, height: content.height, alignment: .top)
                         .scaleEffect(visibleScale, anchor: .top)
                         .position(x: chrome.surface.midX, y: top + content.height / 2)
-                        .animation(animationReduced ? nil : NotchDesign.routeMotion, value: destinationID)
+                        .animation(animationReduced ? nil : (state.homeDetail != nil ? NotchMotion.calendarRoute : NotchMotion.route),
+                                   value: destinationID)
                         .opacity(chrome.contentReveal)
                         .allowsHitTesting(canInteract || trayIsReceiving)
                         .accessibilityHidden(!canInteract)
@@ -100,13 +101,16 @@ struct CoveRoot: View {
                         .accessibilityHidden(!state.expanded || chrome.dockReveal < 0.45)
                 }
                 let capHeight = min(geometry.size.height, state.expanded ? layout.capHeight : layout.compactSize.height)
-                let reveal = NotchChrome.ease((geometry.size.height - capHeight) / NotchInteraction.previewHeight)
+                let reveal = NotchChrome.ease((geometry.size.height - capHeight - NotchInteraction.hoverDepth) / NotchInteraction.previewHeight)
                 let peek = state.compactActivity == .playback && (state.compactMediaPreview || retainPreviewRow)
                     ? reveal * max(0, 1 - 4 * chrome.reveal) : 0
                 cap(width: min(geometry.size.width, state.compactActivity.isIdle ? layout.idleSize.width : liveCapWidth), height: capHeight,
-                    previewReveal: peek, contentOpacity: (1 - chrome.reveal) * capReveal(at: geometry.size.width),
+                    rowWidth: geometry.size.width, previewReveal: peek, contentOpacity: (1 - chrome.reveal) * capReveal(at: geometry.size.width),
                     showsContent: chrome.reveal < 0.96)
                 if state.expanded {
+                    if dropBoxHeaderInCap {
+                        dropBoxCapHeader(contentOpacity: chrome.contentReveal, interactive: canInteract)
+                    }
                     IconAction("Settings", icon: "gearshape", diameter: 22, action: settings)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                         .padding(.top, 4).padding(.trailing, 14)
@@ -129,7 +133,7 @@ struct CoveRoot: View {
             if state.compactMediaPreview {
                 retainPreviewRow = true
             } else if retainPreviewRow {
-                do { try await Task.sleep(for: .seconds(NotchMotion.maximumSpringTime / state.advanced.options.motion)) }
+                do { try await Task.sleep(for: .seconds(0.34 / max(0.5, state.advanced.options.motion))) }
                 catch { return }
                 retainPreviewRow = false
             }
@@ -200,7 +204,7 @@ struct CoveRoot: View {
         .accessibilityHidden(true)
     }
 
-    private func cap(width: CGFloat, height: CGFloat, previewReveal: CGFloat,
+    private func cap(width: CGFloat, height: CGFloat, rowWidth: CGFloat, previewReveal: CGFloat,
                      contentOpacity: Double, showsContent: Bool) -> some View {
         let cameraWidth = layout.notchWidth ?? 0
         let sideWidth = 2 * NotchInteraction.artworkCenter(in: width, cameraWidth: cameraWidth)
@@ -222,11 +226,12 @@ struct CoveRoot: View {
                 .frame(width: width, height: height)
                 .opacity(contentOpacity)
                 if previewReveal > 0, let metadata = state.compactMetadata {
-                    compactTrackRow(title: metadata.title, artist: metadata.artist, width: width)
+                    compactTrackRow(title: metadata.title, artist: metadata.artist, width: rowWidth)
                         .frame(height: NotchInteraction.previewHeight - 4)
                         .opacity(previewReveal)
                         .offset(y: animationReduced ? 0 : (1 - previewReveal) * -3)
-                        .frame(height: previewReveal * NotchInteraction.previewHeight, alignment: .top)
+                        .padding(.top, NotchInteraction.hoverDepth * previewReveal)
+                        .frame(height: previewReveal * NotchInteraction.previewExtent, alignment: .top)
                         .clipped()
                 }
             }
@@ -304,7 +309,7 @@ struct CoveRoot: View {
         switch state.compactActivity {
         case .playback:
             if showsArtwork {
-                NotchArtwork(image: state.compactUsesLocalPlayback ? localPlayback.artwork : media.artwork,
+                NotchArtwork(image: media.artwork,
                              size: NotchInteraction.artworkSize, radius: 6)
                     .offset(x: animationReduced ? 0 : state.compactTransportFeedback.map { $0 == .previous ? -2 : 2 } ?? 0)
                     .animation(animationReduced ? nil : NotchMotion.selection, value: state.compactTransportFeedback)
@@ -334,7 +339,7 @@ struct CoveRoot: View {
         switch state.compactActivity {
         case .playback:
             if showsIndicator {
-                let tint = state.advanced.options.artworkTint && !state.compactUsesLocalPlayback
+                let tint = state.advanced.options.artworkTint
                     ? media.artworkAccent.map(Color.init(nsColor:)) ?? accent : accent
                 ZStack {
                     if let feedback = state.compactTransportFeedback {
@@ -387,20 +392,74 @@ struct CoveRoot: View {
         else { state.showPage(page) }
     }
 
+    private func dropBoxHasCapClearance(width: CGFloat, cameraWidth: CGFloat) -> Bool {
+        if cameraWidth <= 0 { return true }
+        let sideWing = (width - cameraWidth) / 2
+        return sideWing >= 98
+    }
+
+    @State private var confirmClearDropBox = false
+
+    @ViewBuilder private func dropBoxCapHeader(contentOpacity: Double, interactive: Bool) -> some View {
+        HStack(spacing: 0) {
+            Label("Drop Box", systemImage: "tray")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(paper)
+                .lineLimit(1)
+                .fixedSize()
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            if !state.files.isEmpty {
+                HStack(spacing: 6) {
+                    Text(state.files.count.formatted())
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(muted)
+                        .accessibilityLabel("\(state.files.count) items")
+                    Menu {
+                        Button("Clear Drop Box…", role: .destructive) { confirmClearDropBox = true }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(paper.opacity(0.85))
+                            .accessibilityLabel("Drop Box actions")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                }
+                .padding(.trailing, 30)
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 14)
+        .frame(height: 22)
+        .padding(.top, 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .opacity(contentOpacity)
+        .allowsHitTesting(interactive)
+        .accessibilityHidden(!interactive)
+        .confirmationDialog("Clear Drop Box references?", isPresented: $confirmClearDropBox) {
+            Button("Clear Drop Box", role: .destructive, action: state.clearShelf)
+        }
+    }
+
     @ViewBuilder private var panelContent: some View {
         switch state.page {
         case .home:
-            if let context = state.homeDetail {
-                AgendaView(agenda: state.agenda, title: context == .month ? "Calendar" : "Agenda",
+            if state.homeDetail != nil {
+                AgendaView(agenda: state.agenda, title: "Calendar",
                            goBack: { showPage(.home) })
             } else {
-                HomeView(state: state, edit: editDashboard, settings: settings, immersive: immersive)
+                HomeView(state: state, edit: editDashboard, settings: settings)
             }
         case .dropBox:
-            if state.widgetIsEnabled(.shelf) { ShelfView(state: state) }
+            let headerInCap = state.expanded &&
+                dropBoxHasCapClearance(width: state.frame(in: layout, presentation: state.expandedPresentation).width,
+                                        cameraWidth: layout.notchWidth ?? 0)
+            if state.widgetIsEnabled(.shelf) { ShelfView(state: state, showsHeader: !headerInCap) }
             else {
                 VStack(spacing: 8) {
-                    PanelHeader(tab: .shelf) { EmptyView() }
+                    if !headerInCap { PanelHeader(tab: .shelf) { EmptyView() } }
                     Button("Enable Drop Box in Settings…") { widgetSettings(.shelf) }.buttonStyle(.borderless)
                 }
             }

@@ -8,6 +8,13 @@ import SwiftUI
 struct OutputDevice: Identifiable, Equatable {
     let id: AudioDeviceID
     let name: String
+    var symbol: String {
+        if name.localizedCaseInsensitiveContains("AirPods") { return "airpods" }
+        if name.localizedCaseInsensitiveContains("headphone") { return "headphones" }
+        if name.localizedCaseInsensitiveContains("MacBook") { return "laptopcomputer" }
+        if name.localizedCaseInsensitiveContains("display") || name.localizedCaseInsensitiveContains("HDMI") { return "display" }
+        return "hifispeaker"
+    }
 }
 
 struct SystemStats {
@@ -131,7 +138,10 @@ enum AudioSettings {
             var streamAddress = property(kAudioDevicePropertyStreams, scope: kAudioDevicePropertyScopeOutput)
             var streamSize: UInt32 = 0
             guard AudioObjectGetPropertyDataSize(id, &streamAddress, 0, nil, &streamSize) == noErr,
-                  streamSize > 0, let name = name(of: id) else { return nil }
+                  streamSize > 0,
+                  read(id, property(kAudioDevicePropertyDeviceIsAlive), initial: UInt32(0)) == 1,
+                  read(id, property(kAudioDevicePropertyDeviceCanBeDefaultDevice, scope: kAudioDevicePropertyScopeOutput),
+                       initial: UInt32(0)) == 1, let name = name(of: id) else { return nil }
             return OutputDevice(id: id, name: name)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
@@ -140,7 +150,7 @@ enum AudioSettings {
         read(system, property(kAudioHardwarePropertyDefaultOutputDevice), initial: AudioDeviceID(0)) ?? 0
     }
 
-    static func select(_ id: AudioDeviceID) {
+    @discardableResult static func select(_ id: AudioDeviceID) -> Bool {
         write(system, property(kAudioHardwarePropertyDefaultOutputDevice), value: id)
     }
 
@@ -151,8 +161,42 @@ enum AudioSettings {
         return read(id, outputVolume, initial: Float32(0)).map(Double.init)
     }
 
-    static func setVolume(_ value: Double, on id: AudioDeviceID) {
+    @discardableResult static func setVolume(_ value: Double, on id: AudioDeviceID) -> Bool {
         write(id, outputVolume, value: Float32(min(1, max(0, value))))
+    }
+
+    private static let outputMute = property(kAudioDevicePropertyMute, scope: kAudioDevicePropertyScopeOutput)
+
+    static func muted(on id: AudioDeviceID) -> Bool? {
+        var address = outputMute
+        var settable: DarwinBoolean = false
+        guard AudioObjectIsPropertySettable(id, &address, &settable) == noErr, settable.boolValue else { return nil }
+        return read(id, address, initial: UInt32(0)).map { $0 != 0 }
+    }
+
+    static func setMuted(_ muted: Bool, on id: AudioDeviceID) -> Bool {
+        write(id, outputMute, value: UInt32(muted ? 1 : 0))
+    }
+
+    /// Listen only while the picker is visible. Rebind device-specific properties on route changes.
+    static func changes(for selected: AudioDeviceID) -> AsyncStream<Void> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let listener: AudioObjectPropertyListenerBlock = { _, _ in continuation.yield(()) }
+            let queue = DispatchQueue.main
+            var properties = [(system, property(kAudioHardwarePropertyDevices)),
+                              (system, property(kAudioHardwarePropertyDefaultOutputDevice))]
+            if selected != 0 { properties += [(selected, outputVolume), (selected, outputMute)] }
+            let observed = properties.filter { id, address in
+                var address = address
+                return AudioObjectAddPropertyListenerBlock(id, &address, queue, listener) == noErr
+            }
+            continuation.onTermination = { _ in
+                for (id, var address) in observed {
+                    AudioObjectRemovePropertyListenerBlock(id, &address, queue, listener)
+                }
+            }
+            continuation.yield(())
+        }
     }
 
     private static var outputVolume: AudioObjectPropertyAddress {
@@ -184,11 +228,11 @@ enum AudioSettings {
         return result == noErr ? value : nil
     }
 
-    private static func write<T>(_ object: AudioObjectID, _ address: AudioObjectPropertyAddress, value: T) {
+    private static func write<T>(_ object: AudioObjectID, _ address: AudioObjectPropertyAddress, value: T) -> Bool {
         var address = address
         var value = value
-        withUnsafeBytes(of: &value) {
-            _ = AudioObjectSetPropertyData(object, &address, 0, nil, UInt32($0.count), $0.baseAddress!)
+        return withUnsafeBytes(of: &value) {
+            AudioObjectSetPropertyData(object, &address, 0, nil, UInt32($0.count), $0.baseAddress!) == noErr
         }
     }
 }

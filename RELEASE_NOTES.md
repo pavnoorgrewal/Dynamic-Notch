@@ -1,3 +1,15 @@
+# Dynamic Notch 5.4.0
+
+- Raised the **Drop Box** heading into the upper band (clear of the camera housing and Settings gear) to expand the internal drop target by ~42 pt without changing outer Drop Box dimensions or dock position.
+- Unified **Agenda** and **Month** into a single **Calendar** widget on Home and in Settings, with automatic migration for existing saved layouts and preferences.
+- Removed week-number labels and the obsolete `Show week numbers` setting; simplified the selected-date header to `THU 24`.
+- Fixed month navigation arrow shifting by using a consistent `DEC 26` / `JAN 27` month-year format inside a reserved width, and reserved a fixed slot for the contextual `Today` button.
+- Centralized the notch animation system in `NotchMotion.TransitionKind` with tuned Dynamic Island-inspired springs for hover, artwork preview, expand, collapse, Home/Drop Box routing, and Calendar transitions while keeping input, Timer digits, and media updates immediate.
+- Home is the single Now Playing surface. Click its metadata to open the active source. Control-click for Recent Tracks and supported playback options.
+- Sound Output sits beside Next. Connected devices appear in rounded rows, with inline volume and mute on supported outputs.
+- The compact artwork preview grows from the hover dimensions with its camera edge anchored. Long Home titles scroll when they overflow.
+- Removed the lyrics and fullscreen views, audio importer, and local playback queue. The Drop Box still accepts audio files.
+
 # Dynamic Notch 5.3.0
 
 - The closed notch accepts its first click even before the next pointer update. Hover adds a small, separate black acknowledgment. Both opening modes keep the artwork metadata preview.

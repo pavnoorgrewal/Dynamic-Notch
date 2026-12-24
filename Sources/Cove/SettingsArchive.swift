@@ -55,7 +55,15 @@ struct SettingsArchive: Codable {
         "Notch.classicAppearance": .flag(false), "Notch.cameraMirrored": .flag(true),
         "Notch.cameraFit": .flag(false), "Notch.clipLimit": .number(50),
         "Notch.clipRetentionDays": .number(0), "Notch.clipExcludedApps": .text(""),
-        "Workspace.captureClipboard": .flag(false)
+        "Workspace.captureClipboard": .flag(false),
+        CalendarDefaultsKey.showAllDay: .flag(true),
+        CalendarDefaultsKey.showTimes: .flag(true),
+        CalendarDefaultsKey.useCalendarColors: .flag(true)
+    ]
+
+    private static let retiredKeys: Set<String> = [
+        "Notch.calendar.showMonth",
+        "Notch.calendar.showWeekNumbers"
     ]
 
     private static func permits(_ value: Value, key: String, expected: Value) -> Bool {
@@ -87,8 +95,11 @@ struct SettingsArchive: Codable {
         guard info.isRegularFile == true, let size = info.fileSize, size <= 131_072 else {
             throw ConfigurationError.invalidFile
         }
-        let archive = try? JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
-        guard let archive, archive.isValid() else { throw ConfigurationError.invalidFile }
+        guard var archive = try? JSONDecoder().decode(Self.self, from: Data(contentsOf: url)) else {
+            throw ConfigurationError.invalidFile
+        }
+        for key in retiredKeys { archive.values.removeValue(forKey: key) }
+        guard archive.isValid() else { throw ConfigurationError.invalidFile }
         return archive
     }
 
@@ -113,8 +124,13 @@ struct SettingsArchive: Codable {
         for (key, value) in resolved { defaults.set(value.property, forKey: key) }
         defaults.set(display, forKey: "Cove.display")
         state.advanced.options = configuration
-        state.homeLayouts = home?.migratingTimer() ?? HomeLayouts.load(nil, legacy: .standard)
-        state.dashboard = library.migratingTimer()
+        if state.advanced.options.experience.hiddenWidgets.contains(.month) {
+            let hideCalendar = state.advanced.options.experience.hiddenWidgets.contains(.agenda)
+            state.advanced.options.experience.hiddenWidgets.remove(.month)
+            if !hideCalendar { state.advanced.options.experience.hiddenWidgets.remove(.agenda) }
+        }
+        state.homeLayouts = home?.migratingTimer().migratingCalendar() ?? HomeLayouts.load(nil, legacy: .standard)
+        state.dashboard = library.migratingTimer().migratingCalendar()
         state.dashboardPage = 0
         state.updateTabOrder(dockOrder)
         state.compactDock = defaults.bool(forKey: "Notch.compactDock")
@@ -127,6 +143,7 @@ struct SettingsArchive: Codable {
                                            retention: defaults.integer(forKey: "Notch.clipRetentionDays"))
         state.usePreset(state.preset(for: state.mode), for: state.mode, preservePaused: true)
         state.reconcileDestination()
+        state.agenda.syncPreferencesFromDefaults()
         state.refreshFocusNotificationSchedule()
         state.media.reloadConfiguration()
     }

@@ -110,7 +110,7 @@ private final class TestAgendaAccess: AgendaCalendarAccess {
          AgendaCalendar(id: "readonly", title: "Read only", writable: false)]
     }
     func readEvents(from start: Date, to end: Date, calendarID: String) -> [AgendaEvent] { [] }
-    func save(title: String, start: Date, duration: Int, calendarID: String) throws {
+    func save(title: String, start: Date, duration: Int, allDay: Bool, calendarID: String) throws {
         if fail { throw CocoaError(.fileWriteUnknown) }
         saved.append(title)
     }

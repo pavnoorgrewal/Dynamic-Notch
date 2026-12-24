@@ -1,17 +1,91 @@
 import SwiftUI
 
-/// SwiftUI transitions accompany the frame spring. The frame itself is sampled by AppKit.
+/// Centralized motion policy inspired by Apple's Dynamic Island.
+/// AppKit samples the window frame spring; SwiftUI transitions share matching curves and timings.
 enum NotchMotion {
-    static let route = Animation.smooth(duration: 0.23)
-    static let selection = Animation.snappy(duration: 0.25, extraBounce: 0.01)
-    static let hover = Animation.easeOut(duration: 0.13)
-    static let artwork = Animation.smooth(duration: 0.24)
-    static let press = Animation.easeOut(duration: 0.10)
+    /// Physical spring profiles for the AppKit notch frame.
+    /// Frequency is ω = √k (rad/s); damping ratio ζ = c / (2ω).
+    enum TransitionKind: Equatable {
+        case hoverEnter
+        case hoverExit
+        case previewEnter
+        case previewExit
+        case expand
+        case collapse
+        case routeSwitch
+        case calendarExpand
+        case liveActivity
+
+        var frequency: Double {
+            switch self {
+            case .hoverEnter: 30.0      // ~195 ms settled (target 140–200 ms)
+            case .hoverExit: 27.0       // ~217 ms settled (target 160–220 ms)
+            case .previewEnter: 20.0    // ~270 ms settled (target 240–320 ms)
+            case .previewExit: 24.0     // ~244 ms settled (target 200–280 ms)
+            case .expand: 13.0          // ~375 ms settled (target 350–450 ms)
+            case .collapse: 19.0        // ~308 ms settled (target 280–380 ms)
+            case .routeSwitch: 15.0     // ~351 ms settled (target 320–420 ms)
+            case .calendarExpand: 15.0  // ~345 ms settled (target 320–420 ms)
+            case .liveActivity: 22.0    // ~240 ms settled
+            }
+        }
+
+        var dampingRatio: Double {
+            switch self {
+            case .hoverEnter: 1.00
+            case .hoverExit: 1.00
+            case .previewEnter: 0.96
+            case .previewExit: 1.00
+            case .expand: 0.91          // Soft Dynamic Island settle (<0.2% overshoot)
+            case .collapse: 1.00        // Clean critically damped tuck
+            case .routeSwitch: 0.95
+            case .calendarExpand: 0.94
+            case .liveActivity: 0.95
+            }
+        }
+
+        var preventsHorizontalContraction: Bool {
+            self == .previewEnter || self == .hoverEnter
+        }
+    }
+
+    static func transition(from previous: NotchPresentation, to next: NotchPresentation) -> TransitionKind {
+        switch (previous, next) {
+        case (.mediaPreview, _):
+            if case .expanded = next { return .expand }
+            return .previewExit
+        case (_, .mediaPreview):
+            return .previewEnter
+        case (.expanded(let oldTab, _), .expanded(let newTab, _)):
+            if oldTab == .agenda || newTab == .agenda { return .calendarExpand }
+            return .routeSwitch
+        case (.expanded, _):
+            return .collapse
+        case (_, .expanded):
+            return .expand
+        case (.hover, .idle), (.hover, .compact):
+            return .hoverExit
+        case (_, .hover):
+            return .hoverEnter
+        default:
+            return .liveActivity
+        }
+    }
+
+    // Matching SwiftUI curves for content, navigation, and controls.
+    static let route = Animation.smooth(duration: 0.36)
+    static let calendarRoute = Animation.smooth(duration: 0.36)
+    static let monthSwitch = Animation.smooth(duration: 0.19)
+    static let soundOutput = Animation.spring(response: 0.27, dampingFraction: 0.92)
+    static let selection = Animation.spring(response: 0.28, dampingFraction: 0.90)
+    static let hover = Animation.easeOut(duration: 0.16)
+    static let artwork = Animation.smooth(duration: 0.26)
+    static let press = Animation.spring(response: 0.16, dampingFraction: 0.85)
     static let artworkGrace: Duration = .milliseconds(220)
 
-    static let openingFrequency: CGFloat = 25
-    static let closingFrequency: CGFloat = 31
-    static let maximumSpringTime: TimeInterval = 0.46
+    static let openingFrequency: CGFloat = CGFloat(TransitionKind.expand.frequency)
+    static let closingFrequency: CGFloat = CGFloat(TransitionKind.collapse.frequency)
+    static let maximumSpringTime: TimeInterval = 0.72
 }
 
 private struct NotchIsClosingKey: EnvironmentKey {

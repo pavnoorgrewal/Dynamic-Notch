@@ -5,11 +5,10 @@ struct HomeView: View {
     @ObservedObject var state: CoveState
     let edit: () -> Void
     var settings: () -> Void = {}
-    var immersive: () -> Void = {}
     @State private var showsWorkspace = false
 
     var body: some View {
-        HomeComposition(state: state, layout: state.homePresentationLayout, immersive: immersive)
+        HomeComposition(state: state, layout: state.homePresentationLayout)
             .contextMenu {
                 Menu("Home Layout") {
                     ForEach(state.homeLayouts.layouts) { layout in
@@ -42,17 +41,17 @@ struct HomeComposition: View {
     @ObservedObject private var agenda: AgendaStore
     let layout: HomeLayout
     let interactive: Bool
-    var immersive: () -> Void
     @Environment(\.notchMotionReduced) private var reduceMotion
     private var availableMedia: Bool { state.hasMediaSession || !interactive }
-    private var agendaHasEvents: Bool { !agenda.upcoming.isEmpty || !interactive }
+    private var agendaHasEvents: Bool {
+        !agenda.upcoming.isEmpty || (!agenda.today && !agenda.events.isEmpty) || !interactive
+    }
 
-    init(state: CoveState, layout: HomeLayout, interactive: Bool = true, immersive: @escaping () -> Void = {}) {
+    init(state: CoveState, layout: HomeLayout, interactive: Bool = true) {
         self.state = state
         self.agenda = state.agenda
         self.layout = layout
         self.interactive = interactive
-        self.immersive = immersive
     }
 
     var body: some View {
@@ -90,7 +89,7 @@ struct HomeComposition: View {
                     let column = layout.columns[index]
                     VStack(spacing: HomeLayout.stackGap) {
                         ForEach(column) { tile in
-                            HomeTileView(state: state, tile: tile, interactive: interactive, immersive: immersive)
+                            HomeTileView(state: state, tile: tile, interactive: interactive)
                                 .frame(height: layout.tileHeight(tile, mediaAvailable: availableMedia, agendaHasEvents: agendaHasEvents))
                         }
                     }
@@ -107,9 +106,7 @@ private struct HomeTileView: View {
     @ObservedObject var state: CoveState
     let tile: HomeLayout.Tile
     let interactive: Bool
-    let immersive: () -> Void
     @State private var showsControls = false
-    @State private var mediaSection: MediaSection = .player
 
     var body: some View {
         Group {
@@ -117,11 +114,10 @@ private struct HomeTileView: View {
                 smallTile
             } else {
                 switch tile.widget {
-                case .media: HomeNowPlaying(media: state.media, queue: state.localQueue,
+                case .media: HomeNowPlaying(media: state.media,
                                             artworkTint: state.advanced.options.artworkTint,
-                                            baseTint: state.experience.accentColor, open: open)
-                case .agenda: HomeAgenda(agenda: state.agenda, open: open)
-                case .month: HomeMonth(agenda: state.agenda, open: open)
+                                            baseTint: state.experience.accentColor)
+                case .agenda, .month: HomeCalendar(agenda: state.agenda, wide: tile.size == .wide, open: open)
                 case .focus, .timer: timer
                 case .weather: HomeWeather(weather: state.weather, open: open)
                 case .notes: HomeNotes(workspace: state.workspace, open: open)
@@ -150,6 +146,7 @@ private struct HomeTileView: View {
     private func open() {
         guard interactive else { return }
         switch tile.widget {
+        case .media: state.media.openPlayer()
         case .agenda, .month: state.showCalendarDetail(tile.widget)
         case .shelf: state.showPage(.dropBox)
         default: showsControls = true
@@ -158,10 +155,6 @@ private struct HomeTileView: View {
 
     @ViewBuilder private var widgetControls: some View {
         switch tile.widget {
-        case .media:
-            MediaView(media: state.media, queue: state.localQueue, preferences: state.advanced,
-                      section: $mediaSection, immersive: immersive)
-                .frame(width: 330, height: mediaSection == .player ? 148 : 245)
         case .timer, .focus:
             FocusTimerView(state: state, size: .wide, prominent: true)
                 .frame(width: 270)
@@ -186,7 +179,7 @@ private struct HomeTileView: View {
             ShortcutsView().frame(width: 350, height: 200)
         case .reminders:
             RemindersPanel(store: state.reminders).frame(width: 350, height: 210)
-        case .agenda, .month, .shelf: EmptyView()
+        case .media, .agenda, .month, .shelf: EmptyView()
         }
     }
 
@@ -295,241 +288,126 @@ private struct HomeHeading: View {
     }
 }
 
-private struct HomeNowPlaying: View {
-    @ObservedObject var media: MediaStore
-    @ObservedObject var queue: LocalPlaybackQueue
-    let artworkTint: Bool
-    var baseTint = accent
-    let open: () -> Void
-    @AppStorage("Notch.mediaArtwork") private var showsArtwork = true
-    @AppStorage("Notch.mediaIndicator") private var showsIndicator = true
-    @State private var seekDraft: Double?
-    @Environment(\.notchIsClosing) private var isClosing
-    private var local: Bool { queue.playing || !media.live && queue.current != nil }
-    private var playing: Bool { local ? queue.playing : media.track?.playing == true }
-    private var title: String? { local ? queue.current?.title : media.track?.title }
-    private var artist: String? { local ? queue.current?.artist : media.track?.artist }
-    private var duration: Double { local ? queue.duration : media.track?.duration ?? 0 }
-    private var tint: Color { !local && artworkTint ? media.artworkAccent.map(Color.init(nsColor:)) ?? baseTint : baseTint }
-
-    var body: some View {
-        if title == nil {
-            Button(action: open) {
-                HStack(spacing: 7) {
-                    Image(systemName: "waveform").font(.system(size: 14, weight: .semibold)).foregroundStyle(tint)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Now Playing").font(.system(size: 11, weight: .semibold))
-                        Text(media.connectionIssue ?? "Idle").font(.system(size: 9)).foregroundStyle(muted).lineLimit(2)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(NotchButtonStyle(radius: 8))
-            .accessibilityLabel("Now Playing, " + (media.connectionIssue ?? "idle"))
-            .help("Open Now Playing")
-        } else {
-            VStack(alignment: .leading, spacing: 6) {
-                Button(action: open) {
-                    HStack(spacing: 8) {
-                        if showsArtwork { NotchArtwork(image: local ? queue.artwork : media.artwork, size: 40, radius: 9) }
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(title ?? "Now Playing").font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                            if let artist, !artist.isEmpty { Text(artist).font(.system(size: 11)).foregroundStyle(muted).lineLimit(1) }
-                        }
-                        Spacer(minLength: 0)
-                        if showsIndicator && title != nil { PlaybackMark(playing: playing, color: tint) }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(NotchButtonStyle(radius: 9))
-                .help("Open Now Playing")
-
-                if duration > 0 {
-                    TimelineView(.animation(minimumInterval: 0.25, paused: !playing || isClosing)) { _ in
-                        let canSeek = local || media.canSeek
-                        let elapsed = local ? queue.elapsed : media.elapsedPosition()
-                        let position = min(duration, max(0, (canSeek ? seekDraft : nil) ?? elapsed))
-                        HStack(spacing: 5) {
-                            Text(TimerBoardStore.display(Int(position))).frame(minWidth: 27, alignment: .leading)
-                            if canSeek {
-                                PlaybackScrubber(fraction: position / duration, keyboardStep: min(1, 5 / duration), color: tint) { fraction, done in
-                                    if done {
-                                        if local { queue.seek(duration * fraction) }
-                                        else { media.seek(to: duration * fraction) }
-                                        seekDraft = nil
-                                    } else { seekDraft = duration * fraction }
-                                }.accessibilityLabel("Playback position")
-                            } else {
-                                ProgressView(value: position, total: duration)
-                                    .tint(tint)
-                                    .accessibilityLabel("Playback progress")
-                            }
-                            Text("−" + TimerBoardStore.display(Int(ceil(duration - position)))).frame(minWidth: 29, alignment: .trailing)
-                        }
-                        .font(.system(size: 9, weight: .medium, design: .monospaced)).foregroundStyle(muted)
-                    }
-                }
-                if title != nil {
-                    HStack(spacing: 8) {
-                        if local || media.supports(.previous) {
-                            NotchTransportButton("Previous track", symbol: "backward.fill", compact: true) {
-                                media.send(.previous, local: local ? queue : nil)
-                            }
-                        }
-                        if local || media.supports(.toggle) {
-                            NotchTransportButton(playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill",
-                                                 primary: true, compact: true) {
-                                media.send(.toggle, local: local ? queue : nil)
-                            }
-                        }
-                        if local || media.supports(.next) {
-                            NotchTransportButton("Next track", symbol: "forward.fill", compact: true) {
-                                media.send(.next, local: local ? queue : nil)
-                            }.disabled(local && queue.order.upcoming.isEmpty)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.vertical, 2)
-            .onChange(of: media.track?.id) { _, _ in seekDraft = nil }
-            .onChange(of: queue.current?.id) { _, _ in seekDraft = nil }
-        }
-    }
-}
-
-private struct HomeAgenda: View {
+private struct HomeCalendar: View {
     @ObservedObject var agenda: AgendaStore
+    let wide: Bool
     let open: () -> Void
+    @Environment(\.notchMotionReduced) private var reduceMotion
+
+    private var showsSelectedDay: Bool { !agenda.today }
+    private var headerDate: Date { showsSelectedDay ? agenda.date : .now }
+    private var displayedEvents: [AgendaEvent] { showsSelectedDay ? agenda.events : agenda.upcoming }
 
     var body: some View {
-        let date = Date.now.formatted(.dateTime.weekday(.abbreviated).day())
-        VStack(alignment: .leading, spacing: 3) {
-            Button(action: open) {
-                HStack(spacing: 5) {
-                    Image(systemName: "calendar").foregroundStyle(DashboardWidget.agenda.tint)
-                    Text(date).foregroundStyle(paper)
-                }
-                .font(.system(size: 11, weight: .semibold))
-                .frame(height: 20)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(NotchButtonStyle(radius: 5))
-            .help("Open Calendar")
-            .accessibilityLabel("Calendar")
-            .accessibilityValue(date)
-            if !agenda.connected {
-                Button(action: agenda.connect) {
-                    HStack(spacing: 4) {
-                        Text(agenda.requestFailed ? "Retry Calendar…" : agenda.accessActionTitle).lineLimit(2)
-                        Image(systemName: "arrow.up.right").font(.system(size: 8, weight: .semibold))
+        let monthWidth: CGFloat = wide ? 164 : 146
+
+        HStack(alignment: .top, spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                CalendarHeaderView(
+                    date: headerDate,
+                    compact: true,
+                    onDateTap: open,
+                    showAdd: agenda.connected,
+                    onAdd: {
+                        agenda.wantsComposer = true
+                        open()
                     }
-                    .foregroundStyle(muted)
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
+                ) {
+                    CalendarCircleButton(
+                        title: "Expand Calendar",
+                        symbol: "arrow.up.left.and.arrow.down.right",
+                        diameter: 17,
+                        iconSize: 7.5,
+                        action: open
+                    )
                 }
-                .buttonStyle(NotchButtonStyle(radius: 5))
-                .font(.system(size: 11, weight: .medium))
-                .disabled(agenda.requesting)
-                Spacer(minLength: 0)
-            } else {
-                if agenda.upcoming.isEmpty {
-                    Text("No upcoming events")
-                        .font(.system(size: 10)).foregroundStyle(muted).frame(height: 16)
-                } else {
-                    ForEach(agenda.upcoming.prefix(3)) { event in
-                        eventRow(event)
+
+                if !agenda.connected {
+                    CalendarPermissionNotice(agenda: agenda, compact: true)
+                    Spacer(minLength: 0)
+                } else if agenda.isLoading && displayedEvents.isEmpty {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini)
+                        Text("Loading…").font(.system(size: 10)).foregroundStyle(muted)
                     }
-                }
-                Button {
-                    agenda.wantsComposer = true
-                    open()
-                } label: {
-                    Label("Add Event", systemImage: "plus")
+                    .padding(.top, 2)
+                    Spacer(minLength: 0)
+                } else if agenda.loadFailed && displayedEvents.isEmpty {
+                    Button("Retry Calendar") { agenda.reload(force: true) }
+                        .buttonStyle(.plain)
                         .font(.system(size: 10, weight: .medium))
-                        .frame(maxWidth: .infinity).frame(height: 17)
-                        .background(.white.opacity(0.07), in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(NotchButtonStyle(radius: 9))
-                .help("Create a calendar event")
-            }
-        }
-        .padding(.horizontal, 3)
-    }
-
-    private func eventRow(_ event: AgendaEvent) -> some View {
-        Button {
-            agenda.date = event.start
-            open()
-        } label: {
-            HStack(spacing: 5) {
-                Circle().strokeBorder(event.color.map { Color(cgColor: $0) } ?? accent, lineWidth: 1.4)
-                    .frame(width: 8, height: 8).accessibilityHidden(true)
-                Text(event.title).lineLimit(1)
-                Spacer(minLength: 1)
-                Text(event.allDay ? "All day" : event.start.formatted(.dateTime.hour().minute()))
-                    .foregroundStyle(muted).font(.system(size: 9, design: .monospaced)).fixedSize()
-            }
-            .font(.system(size: 10.5, weight: .medium))
-            .padding(.horizontal, 5).frame(height: 17)
-            .background(.white.opacity(0.075), in: RoundedRectangle(cornerRadius: 5))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(NotchButtonStyle(radius: 5))
-        .help(event.title)
-    }
-}
-
-private struct HomeMonth: View {
-    @ObservedObject var agenda: AgendaStore
-    let open: () -> Void
-    private let calendar = Calendar.current
-
-    var body: some View {
-        let start = calendar.dateInterval(of: .month, for: agenda.date)?.start ?? agenda.date
-        let offset = (calendar.component(.weekday, from: start) - calendar.firstWeekday + 7) % 7
-        let days = calendar.range(of: .day, in: .month, for: start)?.count ?? 0
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                HomeHeading(start.formatted(.dateTime.month(.abbreviated)), icon: "calendar", tint: DashboardWidget.month.tint, action: open)
-                Spacer(minLength: 0)
-                IconAction("Previous month", icon: "chevron.left", diameter: 20) { month(-1) }
-                IconAction("Next month", icon: "chevron.right", diameter: 20) { month(1) }
-            }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 6), spacing: 1), count: 7), spacing: 1) {
-                ForEach(0..<7) { index in
-                    Text(calendar.veryShortStandaloneWeekdaySymbols[(index + calendar.firstWeekday - 1) % 7])
-                        .foregroundStyle(muted).frame(height: 10)
-                }
-                ForEach(0..<(offset + days), id: \.self) { index in
-                    if index < offset { Color.clear.frame(height: 12) }
-                    else if let date = calendar.date(byAdding: .day, value: index - offset, to: start) {
-                        let selected = calendar.isDate(date, inSameDayAs: agenda.date)
-                        Button {
-                            agenda.date = date
-                            open()
-                        } label: {
-                            Text("\(index - offset + 1)")
-                                .foregroundStyle(selected ? .black : paper)
-                                .frame(maxWidth: .infinity).frame(height: 12)
-                                .background(selected ? DashboardWidget.month.tint : .clear, in: Capsule())
-                                .contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                            .accessibilityLabel(date.formatted(date: .complete, time: .omitted))
+                        .foregroundStyle(peach)
+                        .padding(.top, 2)
+                    Spacer(minLength: 0)
+                } else if displayedEvents.isEmpty {
+                    Text(showsSelectedDay ? "No events on this day" : "No upcoming events")
+                        .font(.system(size: 10))
+                        .foregroundStyle(muted)
+                        .padding(.top, 2)
+                    Spacer(minLength: 0)
+                } else {
+                    ScrollView(.vertical) {
+                        LazyVStack(spacing: 3.5) {
+                            ForEach(displayedEvents) { event in
+                                CalendarEventCard(
+                                    event: event,
+                                    displayDay: showsSelectedDay ? agenda.date : .now,
+                                    useCalendarColors: agenda.useCalendarColors,
+                                    showTimes: agenda.showEventTimes,
+                                    compact: true,
+                                    useRing: true,
+                                    relativeToUpcoming: !showsSelectedDay,
+                                    onTap: {
+                                        agenda.selectDate(event.start)
+                                        open()
+                                    }
+                                )
+                            }
+                        }
+                        .padding(.bottom, 2)
                     }
+                    .scrollIndicators(.hidden)
+                    .scrollBounceBehavior(.basedOnSize)
+                    .modifier(CalendarScrollFadeModifier(active: displayedEvents.count > 3, bottomHeight: 12))
+                    .animation(reduceMotion ? nil : NotchMotion.selection, value: displayedEvents.map(\.id))
                 }
-            }.font(.system(size: 9, weight: .medium, design: .monospaced))
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 3)
-    }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
-    private func month(_ delta: Int) {
-        if let date = calendar.date(byAdding: .month, value: delta, to: agenda.date) { agenda.date = date }
+            Capsule()
+                .fill(.white.opacity(0.075))
+                .frame(width: 1, height: 74)
+                .padding(.top, 14)
+                .padding(.horizontal, 6)
+                .accessibilityHidden(true)
+
+            CalendarMonthGrid(
+                displayedMonth: agenda.displayedMonth,
+                selectedDate: agenda.date,
+                eventDays: agenda.eventDays,
+                compact: true,
+                calendarRevision: agenda.calendarRevision,
+                onSelectDate: { date in
+                    withAnimation(reduceMotion ? nil : NotchMotion.selection) {
+                        agenda.selectDate(date)
+                    }
+                },
+                onShiftMonth: { offset in
+                    withAnimation(reduceMotion ? nil : NotchMotion.monthSwitch) {
+                        agenda.shiftMonth(offset)
+                    }
+                },
+                onJumpToday: {
+                    withAnimation(reduceMotion ? nil : NotchMotion.selection) {
+                        agenda.goToToday()
+                    }
+                },
+                onHeaderTap: open
+            )
+            .frame(width: monthWidth, alignment: .topLeading)
+            .frame(maxHeight: .infinity, alignment: .topLeading)
+        }
+        .padding(.horizontal, 2)
     }
 }
 

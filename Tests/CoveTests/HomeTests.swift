@@ -91,6 +91,6 @@ final class HomeTests: XCTestCase {
         state.homeLayouts.add(all)
         XCTAssertTrue(screen.contains(state.frame(in: display)))
         state.showPage(.dropBox)
-        XCTAssertGreaterThan(state.frame(in: display).height, compact.height)
+        XCTAssertEqual(state.frame(in: display).height, compact.height)
     }
 }

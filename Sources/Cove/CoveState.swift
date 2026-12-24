@@ -88,7 +88,7 @@ final class CoveState: ObservableObject {
         let activity = CompactActivity.resolve(dragging: fileDragTargeted,
             battery: enabled("Notch.batteryGlance") && batteryGlance != nil,
             focus: focusActivity && timerRunning, completed: focusActivity && showsFocusCompletion,
-            playing: widgetIsEnabled(.media) && enabled("Notch.playbackGlance") && (playbackIsLive || !enabled("Notch.hidePaused") && (media.live || localQueue.current != nil)),
+            playing: widgetIsEnabled(.media) && enabled("Notch.playbackGlance") && (playbackIsLive || !enabled("Notch.hidePaused") && media.live),
             namedTimer: focusGlance && widgetIsEnabled(.timer) && timerBoard.nextDeadline != nil,
             meeting: tabIsEnabled(.agenda) && advanced.options.showMeetings && nextMeeting != nil,
             idleDecoration: defaults.bool(forKey: "Notch.idleMark") || idleArt != nil)
@@ -98,22 +98,15 @@ final class CoveState: ObservableObject {
         }
     }
 
-    @MainActor var playbackIsLive: Bool { localQueue.playing || media.live && media.track?.playing == true }
-
-    var compactUsesLocalPlayback: Bool {
-        localQueue.playing || !media.live && localQueue.current != nil
-    }
+    @MainActor var playbackIsLive: Bool { media.live && media.track?.playing == true }
 
     var compactMetadata: (title: String, artist: String)? {
-        if compactUsesLocalPlayback, let current = localQueue.current {
-            return (current.title, current.artist)
-        }
         guard media.live, let track = media.track, !track.title.isEmpty else { return nil }
         return (track.title, track.artist)
     }
 
     func performCompactTransport(_ command: MediaCommand) {
-        guard media.send(command, local: compactUsesLocalPlayback ? localQueue : nil) else { return }
+        guard media.send(command) else { return }
         guard NotchInteraction.flag("Notch.swipeFeedback", in: defaults) else { return }
         feedbackTask?.cancel()
         compactTransportFeedback = command
@@ -140,7 +133,7 @@ final class CoveState: ObservableObject {
     }
 
     func showCalendarDetail(_ widget: DashboardWidget) {
-        guard (widget == .agenda || widget == .month), page == .home, homeLayout.contains(widget) else { return }
+        guard (widget == .agenda || widget == .month), page == .home, homeLayout.contains(.agenda) else { return }
         homeDetail = widget
     }
 
@@ -159,7 +152,7 @@ final class CoveState: ObservableObject {
         return visible
     }
 
-    var hasMediaSession: Bool { media.live && media.track != nil || localQueue.current != nil }
+    var hasMediaSession: Bool { media.live && media.track != nil }
 
     var homePresentationLayout: HomeLayout {
         var visible = homeLayout
@@ -183,7 +176,7 @@ final class CoveState: ObservableObject {
         switch tab {
         case .media: widgetIsEnabled(.media)
         case .shelf: true
-        case .agenda: widgetIsEnabled(.agenda) || widgetIsEnabled(.month)
+        case .agenda: widgetIsEnabled(.agenda)
         case .clipboard: widgetIsEnabled(.clipboard)
         case .system: widgetIsEnabled(.system)
         default: true
@@ -191,13 +184,19 @@ final class CoveState: ObservableObject {
     }
 
     func setWidget(_ widget: DashboardWidget, enabled: Bool) {
-        if enabled { advanced.options.experience.hiddenWidgets.remove(widget) }
-        else { advanced.options.experience.hiddenWidgets.insert(widget) }
+        let target: DashboardWidget = widget == .month ? .agenda : widget
+        if enabled {
+            advanced.options.experience.hiddenWidgets.remove(target)
+            if target == .agenda { advanced.options.experience.hiddenWidgets.remove(.month) }
+        } else {
+            advanced.options.experience.hiddenWidgets.insert(target)
+            if target == .agenda { advanced.options.experience.hiddenWidgets.remove(.month) }
+        }
         reconcileDestination()
     }
 
     func reconcileDestination() {
-        if let homeDetail, !homeLayout.contains(homeDetail) { showPage(.home) }
+        if homeDetail != nil && !homeLayout.contains(.agenda) { showPage(.home) }
     }
 
     func openDefaultPage() {
@@ -222,19 +221,23 @@ final class CoveState: ObservableObject {
     func frame(in layout: DisplayLayout, presentation: NotchPresentation? = nil) -> NSRect {
         let resolved = presentation ?? self.presentation
         switch resolved {
+        case .mediaPreview:
+            let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+            let label = compactMetadata.map { $0.title + " " + $0.artist } ?? ""
+            let width = ceil((label as NSString).size(withAttributes: [.font: font]).width) + 76
+            return layout.frame(for: resolved, metadataWidth: width)
         case .expanded(.today, nil), .expanded(.shelf, _):
             let size = homePresentationLayout.measured(mediaAvailable: hasMediaSession,
-                                                       agendaHasEvents: !agenda.upcoming.isEmpty)
+                                                       agendaHasEvents: !agenda.upcoming.isEmpty || (!agenda.today && !agenda.events.isEmpty))
             return layout.frame(for: resolved, homeWidth: size.width, homeHeight: size.height,
                                 dropBoxHasFiles: !files.isEmpty && widgetIsEnabled(.shelf))
         default:
-            return layout.frame(for: resolved, mediaAvailable: hasMediaSession, compactTimerLong: compactTimerLong)
+            return layout.frame(for: resolved, compactTimerLong: compactTimerLong)
         }
     }
 
     let awake: StayAwake
     let reminders: RemindersStore
-    let localQueue: LocalPlaybackQueue
     let advanced: AdvancedPreferences
 
     @Published var workspaceEnabled: Bool {
@@ -329,15 +332,19 @@ final class CoveState: ObservableObject {
 
     @MainActor init(defaults: UserDefaults = .standard, media: MediaStore? = nil, agenda: AgendaStore? = nil) {
         self.defaults = defaults
-        self.agenda = agenda ?? AgendaStore()
+        self.agenda = agenda ?? AgendaStore(defaults: defaults)
         awake = StayAwake()
         reminders = RemindersStore(backend: EventKitReminders())
-        localQueue = LocalPlaybackQueue(defaults: defaults)
         advanced = AdvancedPreferences(defaults: defaults)
         self.media = media ?? MediaStore(defaults: defaults)
         let legacy = DashboardLayout.load(defaults.data(forKey: "Notch.dashboard.v2"))
         dashboard = legacy
         homeLayouts = HomeLayouts.load(defaults.data(forKey: HomeLayouts.storageKey), legacy: legacy)
+        if advanced.options.experience.hiddenWidgets.contains(.month) {
+            let hideCalendar = advanced.options.experience.hiddenWidgets.contains(.agenda)
+            advanced.options.experience.hiddenWidgets.remove(.month)
+            if !hideCalendar { advanced.options.experience.hiddenWidgets.remove(.agenda) }
+        }
         workspace = WorkspaceStore(defaults: defaults)
         timerBoard = TimerBoardStore(defaults: defaults)
         workspaceEnabled = defaults.bool(forKey: "Notch.workspaceEnabled")
@@ -653,6 +660,7 @@ struct AgendaEvent: Identifiable {
     let meetingURL: URL?
     var color: CGColor?
     var calendarName: String = ""
+    var calendarID: String = ""
     var location: String?
 
     var timeLabel: String {
@@ -667,4 +675,5 @@ struct AgendaCalendar: Identifiable {
     let id: String
     let title: String
     let writable: Bool
+    var color: CGColor? = nil
 }

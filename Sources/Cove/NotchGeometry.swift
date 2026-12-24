@@ -83,9 +83,9 @@ struct DisplayLayout {
     var availableWidth: CGFloat { 2 * min(center - screenFrame.minX, screenFrame.maxX - center) }
     var availableHeight: CGFloat { anchor - screenFrame.minY }
 
-    func frame(for presentation: NotchPresentation, mediaSection: MediaSection = .player,
+    func frame(for presentation: NotchPresentation, metadataWidth: CGFloat = 0,
                homeWidth: CGFloat? = nil, homeHeight: CGFloat? = nil,
-               mediaAvailable: Bool = true, dropBoxHasFiles: Bool = true, compactTimerLong: Bool = false) -> NSRect {
+               dropBoxHasFiles: Bool = true, compactTimerLong: Bool = false) -> NSRect {
         let compact: CGSize
         switch presentation {
         case .compact(let activity), .hover(let activity):
@@ -94,34 +94,35 @@ struct DisplayLayout {
         }
         return Self.frame(for: presentation, center: center, anchor: anchor, availableWidth: availableWidth,
                    availableHeight: availableHeight, idleSize: idleSize, compactSize: compact,
-                   profile: profile, mediaSection: mediaSection, homeWidth: homeWidth, homeHeight: homeHeight,
-                   mediaAvailable: mediaAvailable, dropBoxHasFiles: dropBoxHasFiles)
+                   profile: profile, metadataWidth: metadataWidth, homeWidth: homeWidth, homeHeight: homeHeight,
+                   dropBoxHasFiles: dropBoxHasFiles)
     }
 
     static func frame(for presentation: NotchPresentation, center: CGFloat, anchor: CGFloat,
                       availableWidth: CGFloat, availableHeight: CGFloat, idleSize: CGSize,
-                      compactSize: CGSize, profile: DisplayProfile, mediaSection: MediaSection = .player,
+                      compactSize: CGSize, profile: DisplayProfile, metadataWidth: CGFloat = 0,
                       homeWidth: CGFloat? = nil, homeHeight: CGFloat? = nil,
-                      mediaAvailable: Bool = true, dropBoxHasFiles: Bool = true) -> NSRect {
+                      dropBoxHasFiles: Bool = true) -> NSRect {
+        func hoverSize(_ base: CGSize) -> CGSize {
+            CGSize(width: base.width + NotchInteraction.hoverWidth, height: base.height + NotchInteraction.hoverDepth)
+        }
         let size: CGSize
         switch presentation {
         case .idle: size = idleSize
         case .compact: size = compactSize
         case .hover(let activity):
             let base = activity.isIdle ? idleSize : compactSize
-            size = CGSize(width: base.width + NotchInteraction.hoverWidth,
-                          height: base.height + NotchInteraction.hoverDepth)
+            size = hoverSize(base)
         case .mediaPreview:
-            size = CGSize(width: compactSize.width, height: compactSize.height + NotchInteraction.previewHeight)
+            let hover = hoverSize(compactSize)
+            size = CGSize(width: max(hover.width, min(metadataWidth, hover.width + 72)),
+                          height: hover.height + NotchInteraction.previewHeight)
         case let .expanded(tab, widget):
             let home = CGSize(width: homeWidth.map { max(idleSize.width + 26, $0 + 26) } ?? 448,
                               height: homeHeight.map { $0 + NotchChrome.dockReserve + 10 } ?? 165)
             let content: CGSize
             switch tab {
-            case .media:
-                if mediaSection != .player { content = CGSize(width: 356, height: 288) }
-                else if mediaAvailable { content = CGSize(width: 356, height: 171) }
-                else { content = CGSize(width: 294, height: 105) }
+            case .media: content = home
             case .clipboard: content = CGSize(width: 586, height: 233)
             case .agenda: content = CGSize(width: 468, height: 242)
             case .library: content = CGSize(width: 464, height: 245)
@@ -163,20 +164,20 @@ struct NotchChrome {
     private var growth: CGFloat { max(0, bounds.height - compactHeight - previewHeight) }
 
     var reveal: CGFloat {
-        let travel = max(1, min(142, (expandedHeight - compactHeight) * 0.86))
+        let travel = max(1, min(148, (expandedHeight - compactHeight) * 0.88))
         return Self.ease(growth / travel)
     }
 
     private var dockTravel: CGFloat {
         let available = max(Self.dockReserve, expandedHeight - compactHeight)
-        let start = min(24, (available - Self.dockReserve) * 0.33)
-        let distance = max(Self.dockReserve, min(112, available) - start)
+        let start = min(22, (available - Self.dockReserve) * 0.30)
+        let distance = max(Self.dockReserve, min(116, available) - start)
         return min(Self.dockReserve, max(0, growth - start) * Self.dockReserve / distance)
     }
 
-    var dockReveal: CGFloat { Self.ease((dockTravel - 22) / (Self.dockReserve - 22)) }
+    var dockReveal: CGFloat { Self.ease((dockTravel - 20) / (Self.dockReserve - 20)) }
 
-    var contentReveal: CGFloat { Self.ease((reveal - 0.23) / 0.76) }
+    var contentReveal: CGFloat { Self.ease((reveal - 0.18) / 0.78) }
 
     /// Lay out at the destination size, then fit the composition within the visible surface.
     /// This keeps fixed-width content and scroll views stable while the native window moves.
@@ -229,18 +230,32 @@ struct NotchFrameMotion {
 
     let target: CGRect
     let startedAt: TimeInterval
+    let kind: NotchMotion.TransitionKind
     private let spring: Spring
     private let width: Axis
     private let height: Axis
 
     init(from frame: CGRect, to target: CGRect, at now: TimeInterval, replacing previous: Self? = nil,
-         speed: Double = 1, acknowledgment: Bool = false) {
+         speed: Double = 1, kind: NotchMotion.TransitionKind? = nil,
+         acknowledgment: Bool = false, revealingMetadata: Bool = false) {
         let inherited = previous?.sample(at: now, speed: speed)
         let collapsing = target.height < frame.height && target.width <= frame.width
-        let frequency = acknowledgment ? (collapsing ? 36.0 : 39.0)
-            : Double(collapsing ? NotchMotion.closingFrequency : NotchMotion.openingFrequency)
-        spring = Spring(stiffness: frequency * frequency, damping: 2 * frequency)
-        width = Axis(start: frame.width, end: target.width, velocity: inherited?.velocity.width ?? 0)
+        let resolvedKind: NotchMotion.TransitionKind = kind ?? {
+            if revealingMetadata { return .previewEnter }
+            if acknowledgment { return collapsing ? .hoverExit : .hoverEnter }
+            return collapsing ? .collapse : .expand
+        }()
+        self.kind = resolvedKind
+        let frequency = resolvedKind.frequency
+        let damping = 2 * frequency * resolvedKind.dampingRatio
+        spring = Spring(stiffness: frequency * frequency, damping: damping)
+        let widthVelocity = inherited?.velocity.width ?? 0
+        // Keep width monotonic while revealing hover acknowledgment or artwork metadata.
+        let distance = target.width - frame.width
+        let clampedVelocity = distance >= 0 ? min(max(0, widthVelocity), frequency * distance)
+            : max(min(0, widthVelocity), frequency * distance)
+        let useClamped = revealingMetadata || resolvedKind.preventsHorizontalContraction
+        width = Axis(start: frame.width, end: target.width, velocity: useClamped ? clampedVelocity : widthVelocity)
         height = Axis(start: frame.height, end: target.height, velocity: inherited?.velocity.height ?? 0)
         self.target = target
         startedAt = now
@@ -252,8 +267,8 @@ struct NotchFrameMotion {
         let x = width.sample(spring: spring, seconds: elapsed)
         let y = height.sample(spring: spring, seconds: elapsed)
         let settled = elapsed >= NotchMotion.maximumSpringTime ||
-            (abs(x.position - target.width) < 0.28 && abs(y.position - target.height) < 0.28 &&
-             abs(x.velocity) < 8 && abs(y.velocity) < 8)
+            (abs(x.position - target.width) < 0.24 && abs(y.position - target.height) < 0.24 &&
+             abs(x.velocity) < 6 && abs(y.velocity) < 6)
         let size = CGSize(width: max(1, x.position), height: max(1, y.position))
         return (settled ? target : CGRect(x: target.midX - size.width / 2, y: target.maxY - size.height,
                                           width: size.width, height: size.height),

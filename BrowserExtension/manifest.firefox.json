@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Dynamic Notch Browser Media",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Share YouTube playback with Dynamic Notch on this Mac.",
   "permissions": [
     "nativeMessaging"

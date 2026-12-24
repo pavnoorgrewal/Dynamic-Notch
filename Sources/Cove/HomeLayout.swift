@@ -17,16 +17,14 @@ struct HomeLayout: Codable, Equatable, Identifiable {
             case .regular:
                 switch widget {
                 case .media: 222
-                case .agenda: 184
-                case .month: 146
+                case .agenda, .month: 336
                 case .focus, .timer: 188
                 default: 146
                 }
             case .wide:
                 switch widget {
                 case .media: 282
-                case .agenda: 230
-                case .month: 190
+                case .agenda, .month: 404
                 case .focus, .timer: 229
                 default: 207
                 }
@@ -45,7 +43,7 @@ struct HomeLayout: Codable, Equatable, Identifiable {
                  [.init(widget: .camera, size: .small), .init(widget: .timer, size: .small)]]
             case .productivity:
                 [[.init(widget: .media, size: .regular)], [.init(widget: .agenda, size: .regular)],
-                 [.init(widget: .month, size: .regular)], [.init(widget: .timer, size: .regular)]]
+                 [.init(widget: .timer, size: .regular)]]
             case .minimal:
                 [[.init(widget: .timer, size: .regular)]]
             }
@@ -66,7 +64,6 @@ struct HomeLayout: Codable, Equatable, Identifiable {
         column.map { tile in
             switch tile.widget {
             case .media where !mediaAvailable: min(132, tile.width)
-            case .agenda where !agendaHasEvents: min(144, tile.width)
             default: tile.width
             }
         }.max() ?? 50
@@ -76,8 +73,7 @@ struct HomeLayout: Codable, Equatable, Identifiable {
         if tile.size == .small { return 44 }
         switch tile.widget {
         case .media: return mediaAvailable ? 98 : 48
-        case .agenda: return agendaHasEvents ? 100 : 60
-        case .month: return 110
+        case .agenda, .month: return tile.size == .wide ? 116 : 110
         case .focus, .timer: return 96
         default: return tile.size == .wide ? 107 : 90
         }
@@ -178,7 +174,9 @@ struct HomeLayouts: Codable, Equatable {
     }
 
     static func load(_ data: Data?, legacy: DashboardLayout) -> HomeLayouts {
-        if let data, let value = try? JSONDecoder().decode(Self.self, from: data), value.isValid { return value.migratingTimer() }
+        if let data, let value = try? JSONDecoder().decode(Self.self, from: data), value.isValid {
+            return value.migratingTimer().migratingCalendar()
+        }
 
         var layouts = HomeLayout.Preset.allCases.map { $0.makeLayout() }
         if legacy != .standard {
@@ -189,7 +187,7 @@ struct HomeLayouts: Codable, Equatable {
                 }), at: 0)
             }
         }
-        return HomeLayouts(layouts: layouts, selected: layouts[0].id).migratingTimer()
+        return HomeLayouts(layouts: layouts, selected: layouts[0].id).migratingTimer().migratingCalendar()
     }
 
     func migratingTimer() -> Self {
@@ -202,6 +200,26 @@ struct HomeLayouts: Codable, Equatable {
                     guard !usedTimer else { return nil }
                     usedTimer = true
                     return .init(widget: .timer, size: tile.size)
+                }
+                return tiles.isEmpty ? nil : tiles
+            }
+        }
+        return result
+    }
+
+    func migratingCalendar() -> Self {
+        var result = self
+        for index in result.layouts.indices {
+            let allTiles = result.layouts[index].tiles
+            let calendarTiles = allTiles.filter { $0.widget == .agenda || $0.widget == .month }
+            let resolvedSize: HomeWidgetSize = calendarTiles.contains { $0.size == .wide } ? .wide : .regular
+            var usedCalendar = false
+            result.layouts[index].columns = result.layouts[index].columns.compactMap { column in
+                let tiles = column.compactMap { tile -> HomeLayout.Tile? in
+                    guard tile.widget == .agenda || tile.widget == .month else { return tile }
+                    guard !usedCalendar else { return nil }
+                    usedCalendar = true
+                    return .init(widget: .agenda, size: resolvedSize)
                 }
                 return tiles.isEmpty ? nil : tiles
             }

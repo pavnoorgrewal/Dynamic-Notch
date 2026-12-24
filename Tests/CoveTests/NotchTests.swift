@@ -87,7 +87,7 @@ final class NotchTests: XCTestCase {
         let dashboard = frame(.expanded(.today, nil))
         XCTAssertLessThan(idle.width, live.width)
         XCTAssertLessThan(live.width, media.width)
-        XCTAssertLessThan(media.width, dashboard.width)
+        XCTAssertEqual(media, dashboard)
         XCTAssertLessThan(idle.height, live.height)
         XCTAssertEqual([live, media, dashboard].map(\.maxY), [idle.maxY, idle.maxY, idle.maxY])
         XCTAssertEqual([live, media, dashboard].map(\.midX), [idle.midX, idle.midX, idle.midX])
@@ -178,7 +178,7 @@ final class NotchTests: XCTestCase {
         }
     }
 
-    func testLayoutsFitScaledDisplaysAndKeepMediaDetailsAnchored() {
+    func testLayoutsFitScaledDisplaysAndKeepTheirAnchor() {
         let screens: [CGRect] = [
             CGRect(x: 0, y: 0, width: 1024, height: 640),
             CGRect(x: -1440, y: 0, width: 1440, height: 900),
@@ -191,10 +191,6 @@ final class NotchTests: XCTestCase {
                                        cameraArea: camera, topInset: camera?.height ?? 0,
                                        profile: DisplayProfile(widthScale: 1.28, heightScale: 1.28,
                                                                virtualOffset: -0.8, fullscreen: true))
-            let player = layout.frame(for: .expanded(.media, nil))
-            let queue = layout.frame(for: .expanded(.media, nil), mediaSection: .queue)
-            XCTAssertEqual(player.width, queue.width)
-            XCTAssertGreaterThan(queue.height, player.height)
             for tab in CoveTab.allCases {
                 let frame = layout.frame(for: .expanded(tab, nil))
                 XCTAssertEqual(frame.maxY, layout.anchor, accuracy: 0.00001)

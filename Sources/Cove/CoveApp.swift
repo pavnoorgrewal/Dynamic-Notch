@@ -75,6 +75,7 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     private var hoverTimer: Timer?
     private var displayLink: CADisplayLink?
     private var resize: NotchFrameMotion?
+    private var lastPresentation: NotchPresentation = .idle
     private var menuTracking = false
     private var pointerHeldInside = false
     private var presentationObserver: AnyCancellable?
@@ -89,7 +90,6 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     private var started = false
     private var dashboardWindow: NSWindow?
     private var homeWindow: NSWindow?
-    private var immersiveWindow: NSWindow?
     private var hover = NotchHover()
     private var artworkHover = ArtworkHover()
     private var mediaGesture = CompactMediaGesture()
@@ -169,7 +169,7 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         state.startSystemMonitoring()
         presentationObserver = Publishers.MergeMany([
             state.objectWillChange.eraseToAnyPublisher(), state.media.objectWillChange.eraseToAnyPublisher(),
-            state.localQueue.objectWillChange.eraseToAnyPublisher(), state.timerBoard.objectWillChange.eraseToAnyPublisher(),
+            state.timerBoard.objectWillChange.eraseToAnyPublisher(),
             state.agenda.objectWillChange.eraseToAnyPublisher(), state.advanced.objectWillChange.eraseToAnyPublisher(),
             NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).map { _ in () }.eraseToAnyPublisher()
         ])
@@ -253,7 +253,7 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         panel.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle, .stationary,
             layout.profile.fullscreen
                 ? .fullScreenAuxiliary : .fullScreenNone]
-        let root = CoveRoot(state: state, media: state.media, localPlayback: state.localQueue, layout: layout,
+        let root = CoveRoot(state: state, media: state.media, layout: layout,
                             open: { [weak self] in self?.openFromCap() },
                             close: { [weak self] in self?.setExpanded(false, suppressUntilExit: true) },
                             navigate: { [weak self] page in self?.navigate(to: page) },
@@ -269,11 +269,11 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
                                     self?.settingsNavigation.widget = widget
                                     self?.showSettingsPage(.widgets)
                                 }
-                            },
-                            immersive: { [weak self] in self?.showImmersivePlayer() })
+                            })
         let host = NotchHostingView(rootView: root.defaultAppStorage(defaults))
         host.sizingOptions = []
         panel.contentView = host
+        lastPresentation = state.presentation
         panel.setFrame(state.frame(in: layout), display: true)
         if state.advanced.options.enabled && layout.showsPanel { panel.orderFrontRegardless() }
         else {
@@ -346,6 +346,9 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             setExpanded(true)
         }
         guard let layout = activeLayout, let panel, let screen, state.advanced.options.enabled else { return }
+        let nextPresentation = state.presentation
+        let kind = NotchMotion.transition(from: lastPresentation, to: nextPresentation)
+        lastPresentation = nextPresentation
         let target = state.frame(in: layout)
         guard target != resize?.target, target != panel.frame || resize != nil else { return }
         if !state.experience.animates {
@@ -356,11 +359,9 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         }
         let now = CACurrentMediaTime()
         NotchPerformance.signpost.emitEvent("Notch transition scheduled")
-        let compactBounds = compactFrame(in: layout, actual: panel.frame)
-        let smallTravel = !state.expanded && max(target.height, panel.frame.height) <=
-            compactBounds.height + NotchInteraction.hoverDepth + 1
         resize = NotchFrameMotion(from: panel.frame, to: target, at: now, replacing: resize,
-                                  speed: state.advanced.options.motion, acknowledgment: smallTravel)
+                                  speed: state.advanced.options.motion, kind: kind,
+                                  revealingMetadata: nextPresentation == .mediaPreview)
         if displayLink == nil {
             // The compact window can be entirely behind the physical camera cutout.
             let link = screen.displayLink(target: self, selector: #selector(animatePanel))
@@ -396,7 +397,7 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         let expanded = state.frame(in: layout, presentation: state.expandedPresentation)
         let chrome = NotchChrome(bounds: bounds, compactHeight: layout.compactSize.height,
                                  expandedHeight: expanded.height,
-                                 previewHeight: state.expanded ? 0 : NotchInteraction.previewHeight)
+                                 previewHeight: state.expanded ? 0 : NotchInteraction.previewExtent)
         let shape = CoveSilhouette(capHeight: layout.capHeight, notched: layout.notchWidth != nil,
                                    radius: layout.radius, expansion: chrome.reveal)
         return chrome.contains(local, shape: shape, dockWidth: NotchDock.width,
@@ -421,7 +422,7 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         if !state.expanded && !panel.frame.insetBy(dx: 0, dy: -1).contains(point) {
             if state.hoverAcknowledged { state.hoverAcknowledged = false }
             if panel.ignoresMouseEvents { panel.ignoresMouseEvents = false }
-            updateArtworkHover(overArtwork: false, overRow: false, now: ProcessInfo.processInfo.systemUptime)
+            clearArtworkHover()
             mediaGesture.reset()
             suppressHoverForSwipe = false
             hover.reset(suppressUntilExit: false)
@@ -441,7 +442,7 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         let now = ProcessInfo.processInfo.systemUptime
         let cap = compactFrame(in: layout, actual: panel.frame)
         let onBaseCap = containsPointer(point, in: cap, layout: layout, hover: true)
-        let onCap = onBaseCap || (!state.expanded && state.hoverAcknowledged &&
+        let onCap = onBaseCap || (!state.expanded && (state.hoverAcknowledged || state.compactMediaPreview) &&
             containsPointer(point, in: panel.frame, layout: layout, hover: true))
         let overPanel = state.expanded && containsPointer(point, in: panel.frame, layout: layout, hover: true)
         if openedFromMenu {
@@ -462,14 +463,13 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         let artworkRadius = NotchInteraction.artworkSize / 2 + 3
         let overArtwork = canPeek && onCap && abs(point.x - artworkX) <= artworkRadius &&
             abs(point.y - cap.midY) <= artworkRadius
-        let overRow = canPeek && inWindow && point.y <= cap.minY
         if canPeek {
             let waitingForSwipe = !state.compactMediaPreview && mediaGesture.blocksHover(at: now)
-            updateArtworkHover(overArtwork: overArtwork && !waitingForSwipe, overRow: overRow, now: now)
+            updateArtworkHover(overArtwork: overArtwork && !waitingForSwipe, now: now)
         }
         else { clearArtworkHover() }
 
-        let acknowledges = !state.expanded && onCap && !dragging && !state.compactMediaPreview &&
+        let acknowledges = !state.expanded && onCap && !dragging &&
             state.experience.animates && NotchInteraction.flag("Notch.hoverAcknowledgment", in: defaults)
         if state.hoverAcknowledged != acknowledges { state.hoverAcknowledged = acknowledges }
         let opensOnHover = NotchInteraction.flag("Notch.hoverEnabled", in: defaults, fallback: false)
@@ -490,7 +490,7 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
     private var anotherNotchWindowIsKey: Bool {
         guard let key = NSApp.keyWindow else { return false }
-        return key === settingsWindow || key === homeWindow || key === dashboardWindow || key === immersiveWindow
+        return key === settingsWindow || key === homeWindow || key === dashboardWindow
     }
 
     private func compactFrame(in layout: DisplayLayout, actual: NSRect) -> NSRect {
@@ -508,14 +508,13 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         if state.compactMediaPreview { state.compactMediaPreview = false }
     }
 
-    private func updateArtworkHover(overArtwork: Bool, overRow: Bool, now: TimeInterval) {
+    private func updateArtworkHover(overArtwork: Bool, now: TimeInterval) {
         let visible = state.compactMediaPreview
         let delay = NotchInteraction.delay("Notch.metadataPreviewDelay", in: defaults, fallback: NotchInteraction.previewDelay)
-        let shouldShow = artworkHover.update(overArtwork: overArtwork, overRow: overRow, visible: visible,
+        let shouldShow = artworkHover.update(overArtwork: overArtwork, visible: visible,
                                             now: now, delay: delay)
         if shouldShow != visible {
             state.compactMediaPreview = shouldShow
-            updatePresentation()
         }
     }
 
@@ -757,17 +756,6 @@ final class CoveAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             self?.dashboardWindow?.close()
         })
         dashboardWindow = showWindow(dashboardWindow, title: "Widget Library Layout", view: view)
-    }
-
-    private func showImmersivePlayer() {
-        guard immersiveWindow?.isVisible != true else { return }
-        setExpanded(false, suppressUntilExit: true)
-        let view = ImmersivePlayer(media: state.media) { [weak self] in self?.immersiveWindow?.close() }
-        let window = showWindow(immersiveWindow, title: "Now Playing",
-                                view: view.environment(\.reduceNotchMotion, state.experience.reduceMotion))
-        immersiveWindow = window
-        window.collectionBehavior = [.fullScreenPrimary]
-        window.toggleFullScreen(nil)
     }
 
     private func showWindow<V: View>(_ existing: NSWindow?, title: String, view: V) -> NSWindow {

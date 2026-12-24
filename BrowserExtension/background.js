@@ -48,7 +48,12 @@ function update() {
         }
         const command = reply?.command;
         if (command && sessions.get(selected)?.media.id === command.id.toLowerCase()) {
-          api.tabs.sendMessage(selected, { type: "command", command }, { frameId: 0 }).catch(() => {});
+          const tab = selected;
+          api.tabs.sendMessage(tab, { type: "command", command }, { frameId: 0 }).then(async applied => {
+            if (command.action !== "focus" || !applied || sessions.get(tab)?.media.id !== command.id.toLowerCase()) return;
+            const active = await api.tabs.update(tab, { active: true });
+            await api.windows.update(active.windowId, { focused: true });
+          }).catch(() => {});
         }
       });
     } catch { /* The native host is installed only when authorized. */ }

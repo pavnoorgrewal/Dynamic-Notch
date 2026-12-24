@@ -54,8 +54,6 @@ struct NotchConfiguration: Codable, Equatable {
     var shortcut = DashboardShortcut.disabled
     var polling = NotchPolling.standard
     var motion = 1.0
-    var showQueue = true
-    var showLyrics = true
     var artworkTint = true
     var activityDuration = 8.0
     var showMeetings = true

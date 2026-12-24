@@ -3,7 +3,7 @@ import SwiftUI
 
 enum DashboardWidget: String, Codable, CaseIterable, Identifiable {
     case media, agenda, weather, notes, focus, camera, clipboard, shelf, system, shortcuts, awake, agents, tools, reminders, timer, month
-    static let visibleCases = allCases.filter { $0 != .focus }
+    static let visibleCases = allCases.filter { $0 != .focus && $0 != .month }
     var id: Self { self }
     var homeSizes: [HomeWidgetSize] {
         self == .media || self == .agenda || self == .month ? [.regular, .wide] : HomeWidgetSize.allCases
@@ -99,7 +99,7 @@ struct DashboardLayout: Codable, Equatable {
 
     static func load(_ data: Data?) -> Self {
         guard let data, let saved = try? JSONDecoder().decode(Self.self, from: data), saved.isValid else { return .standard }
-        return saved.migratingTimer()
+        return saved.migratingTimer().migratingCalendar()
     }
 
     func migratingTimer() -> Self {
@@ -110,6 +110,19 @@ struct DashboardLayout: Codable, Equatable {
                 guard !usedTimer else { return nil }
                 usedTimer = true
                 return Tile(widget: .timer, wide: tile.wide)
+            }
+        })
+    }
+
+    func migratingCalendar() -> Self {
+        let hasWideCalendar = pages.flatMap { $0 }.contains { ($0.widget == .agenda || $0.widget == .month) && $0.wide }
+        var placed = false
+        return Self(pages: pages.map { page in
+            page.compactMap { tile in
+                guard tile.widget == .agenda || tile.widget == .month else { return tile }
+                guard !placed else { return nil }
+                placed = true
+                return Tile(widget: .agenda, wide: hasWideCalendar || tile.wide)
             }
         })
     }

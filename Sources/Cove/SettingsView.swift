@@ -79,14 +79,14 @@ struct NotchSettings: View {
 
     enum Page: String, CaseIterable, Identifiable {
         case general = "General", appearance = "Appearance", home = "Homepage", widgets = "Widgets"
-        case media = "Now Playing", timer = "Timer", behavior = "Animations & Behavior"
+        case media = "Now Playing", calendar = "Calendar", timer = "Timer", behavior = "Animations & Behavior"
         case displays = "Displays", clipboard = "Clipboard & Files", permissions = "Permissions & Privacy"
         case advanced = "Advanced", about = "About"
 
         var id: Self { self }
         static let groups: [[Self]] = [
             [.general, .appearance, .home, .widgets],
-            [.media, .timer, .behavior, .displays, .clipboard],
+            [.media, .calendar, .timer, .behavior, .displays, .clipboard],
             [.permissions, .advanced, .about]
         ]
 
@@ -97,6 +97,7 @@ struct NotchSettings: View {
             case .home: "house"
             case .widgets: "square.grid.2x2"
             case .media: "play.circle"
+            case .calendar: "calendar"
             case .timer: "timer"
             case .behavior: "cursorarrow.motionlines"
             case .displays: "display"
@@ -186,6 +187,7 @@ struct NotchSettings: View {
         case .home: home
         case .widgets: widgets
         case .media: nowPlaying
+        case .calendar: CalendarSettingsSection(state: state, agenda: state.agenda, showPermissions: { navigation.page = .permissions })
         case .timer: timer
         case .behavior: behavior
         case .displays: displaySettings
@@ -364,7 +366,8 @@ struct NotchSettings: View {
     @ViewBuilder private var widgetOptions: some View {
         switch widget {
         case .media: Button("Now Playing Settings…") { navigation.page = .media }
-        case .agenda, .month, .reminders: Button("Permission Settings…") { navigation.page = .permissions }
+        case .agenda, .month: Button("Calendar Settings…") { navigation.page = .calendar }
+        case .reminders: Button("Permission Settings…") { navigation.page = .permissions }
         case .focus, .timer: Button("Timer Settings…") { navigation.page = .timer }
         case .clipboard, .shelf: Button("Clipboard & Files Settings…") { navigation.page = .clipboard }
         case .camera: CameraWidgetSettings()
@@ -387,8 +390,6 @@ struct NotchSettings: View {
                 Toggle("Hide idle Now Playing widget on Home", isOn: Binding(
                     get: { settings.options.experience.hideInactiveHomeMedia ?? false },
                     set: { settings.options.experience.hideInactiveHomeMedia = $0 }))
-                Toggle("Show local audio queue", isOn: $settings.options.showQueue)
-                Toggle("Show lyrics when available", isOn: $settings.options.showLyrics)
             }
             Section("Compact Activity") {
                 Toggle("Show Now Playing in the compact notch", isOn: $playbackGlance)
@@ -409,7 +410,7 @@ struct NotchSettings: View {
             Section("Supported Apps") {
                 LabeledContent("Desktop players", value: "Music, Spotify, VLC")
                 LabeledContent("Browsers", value: "Safari, Chrome, Edge, Firefox")
-                note("Dynamic Notch follows the active supported session. It can also play local audio from its own queue.")
+                note("Dynamic Notch follows the active supported session.")
             }
             Section("Browser Integration") {
                 Toggle("Accept playback from the browser extension", isOn: $browserMedia)
@@ -607,7 +608,6 @@ struct NotchSettings: View {
             }
             Section("Acknowledgments") {
                 Link("Open-Meteo weather and geocoding", destination: URL(string: "https://open-meteo.com/")!)
-                Link("LRCLIB synced lyrics", destination: URL(string: "https://lrclib.net/")!)
             }
         }
     }
@@ -731,5 +731,104 @@ private struct CameraWidgetSettings: View {
     var body: some View {
         Toggle("Mirror camera preview", isOn: $mirrored)
         Toggle("Use compact camera framing", isOn: $compactFraming)
+    }
+}
+
+private struct CalendarSettingsSection: View {
+    @ObservedObject var state: CoveState
+    @ObservedObject var agenda: AgendaStore
+    var showPermissions: () -> Void
+
+    var body: some View {
+        Group {
+            Section("Home Widget") {
+                Toggle("Show Calendar on Home", isOn: homeBinding(for: .agenda))
+                    .disabled(!state.widgetIsEnabled(.agenda))
+                widgetSizeRow(for: .agenda, label: "Calendar widget size")
+                Text("Calendar combines your event list and monthly grid in one widget. Enable or disable it in Settings → Widgets.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+
+            Section("Display") {
+                Toggle("Show all-day events", isOn: $agenda.showAllDayEvents)
+                Toggle("Show event start and end times", isOn: $agenda.showEventTimes)
+                Toggle("Use actual calendar colors", isOn: $agenda.useCalendarColors)
+                Text("Weekday order, month labels, and time formatting follow your macOS Calendar & Region settings.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+
+            Section("Calendars") {
+                if agenda.connected {
+                    if agenda.calendars.isEmpty {
+                        Text("No calendars found.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(agenda.calendars) { calendar in
+                            Toggle(isOn: Binding(
+                                get: { agenda.isCalendarVisible(calendar.id) },
+                                set: { agenda.setCalendarVisible(calendar.id, visible: $0) }
+                            )) {
+                                HStack(spacing: 8) {
+                                    Circle()
+                                        .fill(CalendarStyle.swatchColor(for: calendar.color))
+                                        .frame(width: 9, height: 9)
+                                        .accessibilityHidden(true)
+                                    Text(calendar.title)
+                                    if !calendar.writable {
+                                        Text("Read-only")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    let writable = agenda.calendars.filter(\.writable)
+                    Picker("Default calendar for new events", selection: $agenda.preferredDefaultCalendarID) {
+                        Text("System Default").tag("")
+                        ForEach(writable) { calendar in
+                            HStack(spacing: 6) {
+                                Image(nsImage: CalendarSwatch.dotImage(for: calendar.color))
+                                Text(calendar.title)
+                            }
+                            .tag(calendar.id)
+                        }
+                    }
+                    Button("Open Apple Calendar", action: agenda.openCalendar)
+                } else {
+                    let blocked = agenda.status == .denied || agenda.status == .restricted
+                    Text(blocked ? "Calendar access is turned off in System Settings."
+                         : "Connect Calendar to choose displayed calendars, show real calendar colors, and create events.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    HStack {
+                        Button(agenda.accessActionTitle, action: agenda.connect)
+                            .disabled(agenda.requesting)
+                        Button("Permission Settings…", action: showPermissions)
+                    }
+                }
+            }
+        }
+    }
+
+    private func homeBinding(for widget: DashboardWidget) -> Binding<Bool> {
+        Binding(
+            get: { state.homeLayouts.current.contains(widget) },
+            set: { state.setOnHome(widget, included: $0) }
+        )
+    }
+
+    @ViewBuilder private func widgetSizeRow(for widget: DashboardWidget, label: String) -> some View {
+        if let tile = state.homeLayouts.current.tiles.first(where: { $0.widget == widget }) {
+            Picker(label, selection: Binding(
+                get: { tile.size },
+                set: { size in state.editHome { $0.resize(widget, to: size) } }
+            )) {
+                ForEach(widget.homeSizes) { Text($0.rawValue).tag($0) }
+            }
+        } else {
+            LabeledContent(label, value: widget.homeSizes.map(\.rawValue).joined(separator: ", "))
+                .foregroundStyle(.secondary)
+        }
     }
 }

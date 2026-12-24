@@ -11,6 +11,19 @@ else
     exit 2
 fi
 
+identity="${DYNAMIC_NOTCH_SIGN_IDENTITY:-}"
+profile="${DYNAMIC_NOTCH_NOTARY_PROFILE:-}"
+if [[ -n "$identity" || -n "$profile" ]]; then
+    if [[ -z "$identity" || -z "$profile" ]]; then
+        echo "Set both DYNAMIC_NOTCH_SIGN_IDENTITY and DYNAMIC_NOTCH_NOTARY_PROFILE." >&2
+        exit 2
+    fi
+    if ! security find-identity -v -p codesigning | grep -F 'Developer ID Application:' | grep -F -- "$identity" >/dev/null; then
+        echo "The requested Developer ID Application signing identity is unavailable." >&2
+        exit 2
+    fi
+fi
+
 swift build "${options[@]}"
 bin="$(swift build "${options[@]}" --show-bin-path)"
 mkdir -p dist
@@ -42,7 +55,17 @@ swift Scripts/MakeIcon.swift "$stage/DynamicNotch.iconset" "$PWD/Assets/Dynamic 
 iconutil -c icns "$stage/DynamicNotch.iconset" -o "$bundle/Contents/Resources/DynamicNotch.icns"
 
 xattr -cr "$bundle"
-codesign --force --sign - "$bundle"
+if [[ -n "$identity" ]]; then
+    codesign --force --options runtime --timestamp --entitlements Scripts/Distribution.entitlements --sign "$identity" "$bundle"
+    codesign --verify --strict "$bundle"
+    ditto -c -k --keepParent "$bundle" "$stage/Notarization.zip"
+    xcrun notarytool submit "$stage/Notarization.zip" --keychain-profile "$profile" --wait
+    xcrun stapler staple "$bundle"
+    xcrun stapler validate "$bundle"
+    spctl --assess --type execute --verbose "$bundle"
+else
+    codesign --force --sign - "$bundle"
+fi
 codesign --verify --strict "$bundle"
 ditto -c -k --keepParent --norsrc --noextattr "$bundle" "$stage/Dynamic-Notch-macOS.zip"
 destination="$PWD/dist/Dynamic Notch.app"

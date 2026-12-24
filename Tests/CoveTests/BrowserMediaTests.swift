@@ -27,6 +27,7 @@ final class BrowserMediaTests: XCTestCase {
         let report = BrowserPacket(source: .chrome, report: BrowserExchange(instance: instance, media: browser))
         media.receiveBrowser(report)
         XCTAssertEqual(media.source, .chrome)
+        XCTAssertEqual(media.navigationSource, .chrome)
         XCTAssertEqual(media.track?.artist, "Creator")
         XCTAssertEqual(media.track?.rate, 1.5)
         XCTAssertTrue(media.supports(.toggle))

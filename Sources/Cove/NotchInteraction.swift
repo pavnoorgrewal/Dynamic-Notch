@@ -8,6 +8,7 @@ enum NotchInteraction {
     static let previewDelay = 0.12
     static let previewExitDelay = 0.18
     static let previewHeight: CGFloat = 27
+    static let previewExtent = hoverDepth + previewHeight
     static let artworkSize: CGFloat = 23
     static let completionLabel = "Timer ended"
 
@@ -80,9 +81,9 @@ struct ArtworkHover {
     private var entered: TimeInterval?
     private var exited: TimeInterval?
 
-    mutating func update(overArtwork: Bool, overRow: Bool, visible: Bool, now: TimeInterval,
+    mutating func update(overArtwork: Bool, visible: Bool, now: TimeInterval,
                          delay: Double) -> Bool {
-        if overArtwork || (visible && overRow) {
+        if overArtwork {
             exited = nil
             if entered == nil { entered = now }
             return visible || now - (entered ?? now) >= delay

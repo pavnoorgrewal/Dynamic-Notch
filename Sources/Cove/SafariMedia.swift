@@ -65,7 +65,8 @@ enum SafariMedia {
     on run argv
         if application id "com.apple.Safari" is not running then return "notRunning"
         set payload to item 1 of argv
-        set isCommand to (item 2 of argv) is "command"
+        set operation to item 2 of argv
+        set isCommand to operation is not "read"
         set separator to ASCII character 30
         set output to "connected"
         set countChecked to 0
@@ -85,7 +86,13 @@ enum SafariMedia {
                                         set countChecked to countChecked + 1
                                         try
                                             set replyText to do JavaScript payload in targetTab
-                                            if isCommand and replyText is "applied" then return "applied"
+                                            if isCommand and replyText is "applied" then
+                                                if operation is "focus" then
+                                                    set current tab of w to targetTab
+                                                    set index of w to 1
+                                                end if
+                                                return "applied"
+                                            end if
                                             if replyText is missing value then
                                                 set output to output & separator & "pageError"
                                             else
@@ -137,7 +144,7 @@ enum SafariMedia {
         guard let reader, let data = try? JSONEncoder().encode(command) else { return Result(status: .readerMissing) }
         let selection = String(decoding: data, as: UTF8.self)
         let payload = reader + "\nglobalThis.DynamicNotchMedia.command(\(selection)) ? 'applied' : 'ignored';"
-        let reply = MediaStore.runScript(script, arguments: [payload, "command"], timeout: 12)
+        let reply = MediaStore.runScript(script, arguments: [payload, command.action == .focus ? "focus" : "command"], timeout: 12)
         if reply.0 == 0 && reply.1 == "applied" {
             logger.info("Safari command \(command.action.rawValue, privacy: .public) sent")
             return Result(status: .ready, processExit: reply.0)

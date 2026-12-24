@@ -1,4 +1,3 @@
-import AVFoundation
 import Combine
 import EventKit
 import XCTest
@@ -28,6 +27,8 @@ final class UpgradeTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("Spotify", forKey: "Media.source")
+        defaults.set(Data([0]), forKey: "Media.localQueue")
+        defaults.set(Data([0]), forKey: "Media.timedLyrics")
         let fixture = PlaybackFixture()
         let media = MediaStore(defaults: defaults, running: fixture.running,
                                run: fixture.run, musicCover: { _ in nil }, polls: false)
@@ -40,6 +41,9 @@ final class UpgradeTests: XCTestCase {
 
         media.refresh()
         try await waitFor { media.track?.title == "Music fixture" && media.source == .music }
+        XCTAssertEqual(media.navigationSource, .music)
+        XCTAssertNil(defaults.object(forKey: "Media.localQueue"))
+        XCTAssertNil(defaults.object(forKey: "Media.timedLyrics"))
         XCTAssertNil(defaults.string(forKey: "Media.source"))
         fixture.set(music: "paused", spotify: "paused")
         media.refresh()
@@ -48,14 +52,24 @@ final class UpgradeTests: XCTestCase {
         fixture.set(music: "paused", spotify: "playing")
         media.refresh()
         try await waitFor { media.track?.playing == true && media.source == .spotify }
+        XCTAssertEqual(media.navigationSource, .spotify)
         fixture.set(music: "paused", spotify: nil)
         media.refresh()
         try await waitFor { media.source == .music }
         fixture.set(music: nil, spotify: nil)
         media.refresh()
+        XCTAssertNil(media.navigationSource)
         XCTAssertNil(media.track)
         XCTAssertFalse(media.live)
         XCTAssertFalse(media.history.isEmpty)
+    }
+
+    func testSourceNavigationAcceptsOnlySpotifyTrackURIs() {
+        let track = "spotify:track:0123456789ABCDefghijkl"
+        XCTAssertEqual(MediaStore.spotifyTrackURL(track)?.absoluteString, track)
+        for invalid in [track + "\n", track + "?play=true", "spotify:playlist:0123456789ABCDefghijkl", "Unknown title"] {
+            XCTAssertNil(MediaStore.spotifyTrackURL(invalid))
+        }
     }
 
     @MainActor
@@ -124,43 +138,6 @@ final class UpgradeTests: XCTestCase {
     }
 
     @MainActor
-    func testLocalQueueReordersWithoutInterruptingAndPlaysThatOrder() async throws {
-        let name = "Notch.queue.test." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: name)!
-        defer { defaults.removePersistentDomain(forName: name) }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let files = try ["First", "Second", "Third"].map { title -> URL in
-            let url = folder.appendingPathComponent(title + ".wav")
-            try writeTone(url)
-            return url
-        }
-
-        let player = AVPlayer()
-        player.isMuted = true
-        let queue = LocalPlaybackQueue(defaults: defaults, player: player)
-        await queue.enqueue(files)
-        XCTAssertEqual(queue.order.upcoming.map(\.title), ["First", "Second", "Third"])
-        queue.toggle()
-        let currentItem = try XCTUnwrap(player.currentItem)
-        let second = try XCTUnwrap(queue.order.upcoming.first)
-        let third = try XCTUnwrap(queue.order.upcoming.last)
-        XCTAssertTrue(queue.move(third.id, before: second.id))
-        XCTAssertTrue(currentItem === player.currentItem)
-        XCTAssertEqual(queue.current?.title, "First")
-        XCTAssertEqual(queue.order.upcoming.map(\.title), ["Third", "Second"])
-        let until = Date.now.addingTimeInterval(6)
-        while queue.current?.title == "First", Date.now < until { try await Task.sleep(for: .milliseconds(40)) }
-        XCTAssertEqual(queue.current?.title, "Third")
-        if queue.playing { queue.toggle() }
-        let restored = LocalPlaybackQueue(defaults: defaults)
-        XCTAssertEqual(restored.current?.title, "Third")
-        XCTAssertFalse(restored.playing)
-        XCTAssertEqual(restored.order.upcoming.map(\.title), ["Second"])
-    }
-
-    @MainActor
     func testClipboardRetentionPreservesStarsAndManualClips() throws {
         let suite = "Notch.clips.test." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
@@ -179,21 +156,13 @@ final class UpgradeTests: XCTestCase {
 
     func testShelfOnlyAcceptsFileAndWebURLs() {
         XCTAssertTrue(CoveState.isShelfURL(URL(fileURLWithPath: "/tmp/document")))
+        XCTAssertTrue(CoveState.isShelfURL(URL(fileURLWithPath: "/tmp/recording.m4a")))
         XCTAssertTrue(CoveState.isShelfURL(URL(string: "https://example.com/path")!))
         XCTAssertFalse(CoveState.isShelfURL(URL(string: "javascript:example")!))
         XCTAssertFalse(CoveState.isShelfURL(URL(string: "https://name:secret@example.com")!))
     }
 
-    private func writeTone(_ url: URL) throws {
-        let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
-        let count: AVAudioFrameCount = 38_000
-        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count)!
-        buffer.frameLength = count
-        let samples = buffer.floatChannelData![0]
-        for index in 0..<Int(count) { samples[index] = 0.01 * sin(Float(index) * 2 * .pi * 440 / 44_100) }
-        let file = try AVAudioFile(forWriting: url, settings: format.settings)
-        try file.write(from: buffer)
-    }
+
 }
 
 @MainActor

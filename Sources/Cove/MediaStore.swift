@@ -99,14 +99,9 @@ final class MediaStore: ObservableObject {
         return NSColor(hue: color.hueComponent, saturation: min(0.60, color.saturationComponent + 0.16),
                        brightness: max(0.81, color.brightnessComponent), alpha: 1)
     }
-    @Published private(set) var lyrics: String?
-    @Published private(set) var loadingLyrics = false
-    @Published private(set) var timedLyrics: [TimedLyric] = []
-    @Published private(set) var lyricImportMessage: String?
     @Published private(set) var history: [RecentTrack]
     private var artworkRequest: String?
     private var artworkDownload: URLSessionDataTask?
-    private var generation = 0
     private var positionSampledAt = ProcessInfo.processInfo.systemUptime
     private var pendingCommands: [(source: MediaSource, trackID: String, action: String)] = []
     private struct PendingSeek {
@@ -160,6 +155,7 @@ final class MediaStore: ObservableObject {
     var connectionIssue: String? { error ?? (safariStatus?.isFailure == true ? safariMessage : nil) }
     private var browserSocket: BrowserSocket?
     private var browserCommands: [SessionKey: (instruction: BrowserInstruction, time: Date)] = [:]
+    private var browserFocus: [SessionKey: (instruction: BrowserInstruction, time: Date)] = [:]
     private var safariProbing = false
     private var safariConsentRequested = false
     private var safariRetryAfter = Date.distantPast
@@ -228,7 +224,6 @@ final class MediaStore: ObservableObject {
 
     func supports(_ command: MediaCommand) -> Bool { live && commands.contains(command) }
 
-    var allowsLyrics: Bool { live && (source == .music || !timedLyrics.isEmpty) }
 
     private var poll: Timer?
     private var pollInterval: TimeInterval?
@@ -253,7 +248,7 @@ final class MediaStore: ObservableObject {
         self.run = run
         self.musicCover = musicCover
         self.safariProbe = safariProbe
-        for key in ["Media.source", "Media.approved", "Media.spotifyClientID"] {
+        for key in ["Media.source", "Media.approved", "Media.spotifyClientID", "Media.localQueue", "Media.timedLyrics"] {
             defaults.removeObject(forKey: key)
         }
         history = (defaults.data(forKey: "Media.history").flatMap { try? JSONDecoder().decode([RecentTrack].self, from: $0) } ?? [])
@@ -347,9 +342,42 @@ final class MediaStore: ObservableObject {
         poll = timer
     }
 
+    var navigationSource: MediaSource? {
+        guard live, let key = selectedSession, let session = sessions[key],
+              let track, track.id == session.track.id else { return nil }
+        return key.source
+    }
+
+    static func spotifyTrackURL(_ id: String) -> URL? {
+        guard id.range(of: #"\Aspotify:track:[A-Za-z0-9]{22}\z"#, options: .regularExpression) != nil else { return nil }
+        return URL(string: id)
+    }
+
     func openPlayer() {
-        guard let url = source.applicationURL else { return }
-        NSWorkspace.shared.open(url)
+        guard let source = navigationSource, let track, source.running, let app = source.applicationURL else { return }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        if source == .spotify, let url = Self.spotifyTrackURL(track.id) {
+            NSWorkspace.shared.open([url], withApplicationAt: app, configuration: config) { _, error in
+                if error != nil { NSWorkspace.shared.openApplication(at: app, configuration: config) }
+            }
+            return
+        }
+        NSWorkspace.shared.openApplication(at: app, configuration: config)
+        if source.browser {
+            sendBrowser(.focus, position: nil)
+        } else if source == .music, track.id.range(of: #"\A[0-9A-Fa-f]{16}\z"#, options: .regularExpression) != nil {
+            DispatchQueue.global(qos: .userInitiated).async {
+                _ = Self.runScript("""
+                    on run argv
+                        if application id "com.apple.Music" is not running then return
+                        tell application id "com.apple.Music"
+                            if (persistent ID of current track as text) is (item 1 of argv) then reveal current track
+                        end tell
+                    end run
+                    """, arguments: [track.id], timeout: 2)
+            }
+        }
     }
 
     func retryAutomation() {
@@ -386,6 +414,7 @@ final class MediaStore: ObservableObject {
             refreshAfterProbe = false
             sessions = [:]
             browserCommands = [:]
+            browserFocus = [:]
             publishSelection()
             return
         }
@@ -436,9 +465,10 @@ final class MediaStore: ObservableObject {
             sessions.removeValue(forKey: key)
         }
         publishSelection()
-        let queued = browserCommands.removeValue(forKey: key)
+        let queued = browserCommands.removeValue(forKey: key) ?? browserFocus.removeValue(forKey: key)
         guard let queued, now.timeIntervalSince(queued.time) <= 3,
-              packet.report.media?.id == queued.instruction.id else { return BrowserReply() }
+              packet.report.media?.id == queued.instruction.id,
+              queued.instruction.action != .focus || key == selectedSession else { return BrowserReply() }
         return BrowserReply(command: queued.instruction)
     }
 
@@ -448,6 +478,7 @@ final class MediaStore: ObservableObject {
             if !enabled || now.timeIntervalSince(value.updatedAt) > 10 {
                 sessions.removeValue(forKey: key)
                 browserCommands.removeValue(forKey: key)
+                browserFocus.removeValue(forKey: key)
             }
         }
     }
@@ -522,23 +553,6 @@ final class MediaStore: ObservableObject {
         return sendAction(command.rawValue)
     }
 
-    @MainActor @discardableResult
-    func send(_ command: MediaCommand, local: LocalPlaybackQueue?) -> Bool {
-        if let local {
-            guard local.current != nil else { return false }
-            switch command {
-            case .previous: local.restart()
-            case .toggle: local.toggle()
-            case .next:
-                guard !local.order.upcoming.isEmpty else { return false }
-                local.skip()
-            }
-        } else {
-            return send(command)
-        }
-        return true
-    }
-
     func setMusicShuffle(_ enabled: Bool) {
         guard source == .music, live, musicOptions != nil else { return }
         sendAction("set shuffle enabled to \(enabled)")
@@ -578,7 +592,8 @@ final class MediaStore: ObservableObject {
                 }
             }
         } else if bridgeEnabled {
-            browserCommands[selectedSession] = (instruction, .now)
+            if action == .focus { browserFocus[selectedSession] = (instruction, .now) }
+            else { browserCommands[selectedSession] = (instruction, .now) }
         }
     }
 
@@ -617,75 +632,6 @@ final class MediaStore: ObservableObject {
                 self.publishSelection()
                 self.dispatchNextCommand()
                 self.processDeferredRefresh()
-            }
-        }
-    }
-
-    private var lyricKey: String? { track.map { "\(source.rawValue):\($0.id)" } }
-
-    func importLyrics(from url: URL) {
-        guard let lyricKey else { return }
-        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 131_072,
-              let text = try? String(contentsOf: url, encoding: .utf8) else {
-            lyricImportMessage = "Couldn’t read the lyrics file."
-            return
-        }
-        let lines = TimedLyric.parse(text)
-        guard !lines.isEmpty else {
-            lyricImportMessage = "No timed lines found in this file."
-            return
-        }
-        var imports = savedLyricFiles
-        imports.removeAll { $0.key == lyricKey }
-        imports.insert(SavedLyrics(key: lyricKey, text: text), at: 0)
-        if let data = try? JSONEncoder().encode(Array(imports.prefix(8))) {
-            defaults.set(data, forKey: "Media.timedLyrics")
-        }
-        lyricImportMessage = nil
-        timedLyrics = lines
-    }
-
-    private struct SavedLyrics: Codable {
-        let key: String
-        let text: String
-    }
-
-    private var savedLyricFiles: [SavedLyrics] {
-        defaults.data(forKey: "Media.timedLyrics")
-            .flatMap { try? JSONDecoder().decode([SavedLyrics].self, from: $0) } ?? []
-    }
-
-    private func reloadTimedLyrics() {
-        lyricImportMessage = nil
-        guard let lyricKey, let match = savedLyricFiles.first(where: { $0.key == lyricKey }) else {
-            timedLyrics = []
-            return
-        }
-        timedLyrics = TimedLyric.parse(match.text)
-    }
-
-    func fetchLyrics() {
-        guard source == .music, live, let track, !loadingLyrics else { return }
-        let id = track.id
-        let request = generation
-        loadingLyrics = true
-        lyrics = nil
-        let script = """
-        if application id "com.apple.Music" is not running then return ""
-        with timeout of 5 seconds
-            tell application id "com.apple.Music"
-                if (persistent ID of current track as text) is not item 1 of my arguments then return ""
-                return lyrics of current track as text
-            end tell
-        end timeout
-        """
-        let command = "on run arguments\n" + script + "\nend run"
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let result = Self.runScript(command, arguments: [id])
-            DispatchQueue.main.async {
-                guard let self, self.generation == request, self.track?.id == id else { return }
-                self.loadingLyrics = false
-                if result.0 == 0 && !result.1.isEmpty && result.1 != "missing value" { self.lyrics = result.1 }
             }
         }
     }
@@ -795,16 +741,12 @@ final class MediaStore: ObservableObject {
             if live {
                 commands = []
                 canSeek = false
-                generation += 1
                 live = false
                 track = nil
                 artwork = nil
                 artworkRequest = nil
                 artworkDownload?.cancel()
                 musicOptions = nil
-                lyrics = nil
-                loadingLyrics = false
-                reloadTimedLyrics()
             }
             return
         }
@@ -819,12 +761,9 @@ final class MediaStore: ObservableObject {
         }
         selectedSession = selected
         if changed {
-            generation += 1
             artworkRequest = nil
             artworkDownload?.cancel()
             artwork = nil
-            lyrics = nil
-            loadingLyrics = false
         }
         if source != selected.source { source = selected.source }
         if commands != session.commands { commands = session.commands }
@@ -835,7 +774,6 @@ final class MediaStore: ObservableObject {
         if track != session.track { track = session.track }
         if !live { live = true }
         if changedPlayback { NotchPerformance.signpost.emitEvent("Playback state published") }
-        if changed { reloadTimedLyrics() }
         if !source.browser { remember(session.track, from: source) }
         loadArtwork(for: source, id: session.track.id, address: session.artworkURL)
     }

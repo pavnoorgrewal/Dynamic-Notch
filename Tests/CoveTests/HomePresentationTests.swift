@@ -34,14 +34,13 @@ final class HomePresentationTests: XCTestCase {
         XCTAssertEqual(long.height, short.height)
     }
 
-    func testEmptyAgendaAndInactiveMediaHaveSmallerFootprints() {
+    func testUnifiedCalendarKeepsStableFootprintAndInactiveMediaShrinks() {
         let layout = HomeLayout.Preset.compact.makeLayout()
         let populated = layout.measured()
         let noEvents = layout.measured(agendaHasEvents: false)
         let noPlayback = layout.measured(mediaAvailable: false, agendaHasEvents: false)
-        XCTAssertLessThan(noEvents.width, populated.width)
-        XCTAssertLessThan(noPlayback.width, noEvents.width)
-        XCTAssertLessThan(noPlayback.height, populated.height)
+        XCTAssertEqual(noEvents, populated)
+        XCTAssertLessThan(noPlayback.width, populated.width)
         XCTAssertEqual(layout.columns.last?.count, 2)
     }
 

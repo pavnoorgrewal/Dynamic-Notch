@@ -31,9 +31,10 @@
     last = "";
     api.runtime.sendMessage({ type: "report", media: null }).catch(() => {});
   });
-  api.runtime.onMessage.addListener(message => {
+  api.runtime.onMessage.addListener((message, sender, respond) => {
     if (message?.type === "command") {
-      globalThis.DynamicNotchMedia.command(message.command);
+      const applied = globalThis.DynamicNotchMedia.command(message.command);
+      respond(applied);
       report(true);
     }
   });

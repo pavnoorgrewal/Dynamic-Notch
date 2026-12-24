@@ -33,7 +33,7 @@ struct BrowserPlayback: Codable, Equatable {
 struct BrowserInstruction: Codable, Equatable {
     enum Action: String, Codable {
         case toggle = "playpause"
-        case seek
+        case seek, focus
     }
 
     let id: UUID

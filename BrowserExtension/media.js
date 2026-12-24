@@ -84,6 +84,7 @@
   function command(value) {
     const session = current();
     if (!session || session.id !== value?.id?.toLowerCase()) return false;
+    if (value.action === "focus") return true;
     const { element } = session;
     if (value.action === "playpause") {
       if (element.paused) element.play().catch(() => {});
