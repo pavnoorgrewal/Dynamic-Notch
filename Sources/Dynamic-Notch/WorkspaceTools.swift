@@ -1,0 +1,353 @@
+import AppKit
+import Combine
+import SwiftUI
+import ImageIO
+import UniformTypeIdentifiers
+
+struct WorkspaceTask: Codable, Identifiable {
+    var id = UUID()
+    var title: String
+    var done = false
+}
+
+struct WorkspaceClip: Codable, Identifiable {
+    var id = UUID()
+    let text: String
+    var captured: Bool?
+    var date: Date?
+    var payload: Data?
+    var kind: ClipKind?
+    var favorite: Bool?
+    var tags: [String]?
+    var category: ClipKind { kind ?? ClipKind.classify(text) }
+
+}
+
+final class WorkspaceStore: ObservableObject {
+    private let defaults: UserDefaults
+    private var monitor: AnyCancellable?
+    private var changeCount = 0
+    private var enabled = false
+    private var updatingHistoryPolicy = false
+
+    @Published var note: String { didSet { defaults.set(note, forKey: "Cove.note") } }
+    @Published var notes: [LocalNote] { didSet { save(notes, key: "Notch.notes") } }
+    @Published var script: String { didSet { defaults.set(script, forKey: "Cove.script") } }
+    @Published var tasks: [WorkspaceTask] { didSet { save(tasks, key: "Cove.tasks") } }
+    @Published private(set) var clips: [WorkspaceClip] { didSet { save(clips, key: "Cove.clips") } }
+    @Published var captureLimit: Int { didSet { defaults.set(captureLimit, forKey: "Notch.clipLimit"); if !updatingHistoryPolicy { trimHistory() } } }
+    @Published var retentionDays: Int {
+        didSet { defaults.set(retentionDays, forKey: "Notch.clipRetentionDays"); if !updatingHistoryPolicy { trimHistory() } }
+    }
+    @Published var excludedApps: String { didSet { defaults.set(excludedApps, forKey: "Notch.clipExcludedApps") } }
+    @Published var paused = false { didSet { updateMonitor() } }
+    @Published var capture: Bool {
+        didSet {
+            defaults.set(capture, forKey: "Workspace.captureClipboard")
+            updateMonitor()
+        }
+    }
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        notes = Self.load(defaults, key: "Notch.notes")
+        captureLimit = defaults.object(forKey: "Notch.clipLimit") as? Int ?? 50
+        retentionDays = defaults.object(forKey: "Notch.clipRetentionDays") as? Int ?? 0
+        excludedApps = defaults.string(forKey: "Notch.clipExcludedApps") ?? ""
+        note = defaults.string(forKey: "Cove.note") ?? ""
+        script = defaults.string(forKey: "Cove.script") ?? ""
+        tasks = Self.load(defaults, key: "Cove.tasks")
+        clips = Self.load(defaults, key: "Cove.clips")
+        capture = defaults.bool(forKey: "Workspace.captureClipboard")
+        trimHistory()
+    }
+
+    func setEnabled(_ enabled: Bool) {
+        guard self.enabled != enabled else { return }
+        self.enabled = enabled
+        updateMonitor()
+    }
+
+    func addTask(_ title: String) {
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !clean.isEmpty { tasks.append(WorkspaceTask(title: clean)) }
+    }
+
+    func saveClip(_ text: String, captured: Bool = false, kind: ClipKind? = nil, payload: Data? = nil) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= 65_536 else { return }
+        let category = kind ?? ClipKind.classify(text)
+        let existing = clips.first { $0.text == text && $0.category == category && $0.payload == payload }
+        if captured && existing?.captured == false { return }
+        var entry = existing ?? WorkspaceClip(text: text, captured: captured, date: .now, payload: payload, kind: category)
+        entry.date = .now
+        if !captured { entry.captured = false }
+        clips.removeAll { $0.id == entry.id }
+        clips.insert(entry, at: 0)
+        trimHistory()
+    }
+
+    func copy(_ clip: WorkspaceClip) {
+        let board = NSPasteboard.general
+        board.clearContents()
+        if clip.category == .image, let data = clip.payload {
+            board.setData(data, forType: .png)
+        } else if clip.category == .file, let url = URL(string: clip.text), url.isFileURL {
+            board.writeObjects([url as NSURL])
+        } else {
+            board.setString(clip.text, forType: .string)
+            if let data = clip.payload { board.setData(data, forType: .rtf) }
+        }
+        changeCount = board.changeCount
+    }
+
+    func toggleFavorite(_ id: UUID) {
+        if let index = clips.firstIndex(where: { $0.id == id }) { clips[index].favorite = !(clips[index].favorite ?? false) }
+    }
+    func setTags(_ tags: [String], for id: UUID) {
+        if let index = clips.firstIndex(where: { $0.id == id }) { clips[index].tags = Array(tags.prefix(12)) }
+    }
+    func remove(_ id: UUID) { clips.removeAll { $0.id == id } }
+    func clearHistory() { clips = [] }
+
+    func applyHistoryPolicy(limit: Int, retention: Int) {
+        updatingHistoryPolicy = true
+        captureLimit = limit
+        retentionDays = retention
+        updatingHistoryPolicy = false
+        trimHistory()
+    }
+
+    func trimHistory(at date: Date = .now) {
+        if retentionDays > 0, let cutoff = Calendar.current.date(byAdding: .day, value: -retentionDays, to: date) {
+            let expired = clips.filter { $0.captured == true && $0.favorite != true && ($0.date ?? date) < cutoff }
+            if !expired.isEmpty {
+                let expiredIDs = Set(expired.map(\.id))
+                clips.removeAll { expiredIDs.contains($0.id) }
+            }
+        }
+        let removable = clips.filter { $0.captured == true && $0.favorite != true }
+        let expired = Set(removable.dropFirst(min(200, max(1, captureLimit))).map(\.id))
+        if !expired.isEmpty { clips.removeAll { expired.contains($0.id) } }
+        var imageBytes = 0
+        let limited = clips.filter { clip in
+            guard clip.captured == true, clip.favorite != true, let data = clip.payload else { return true }
+            imageBytes += data.count
+            return imageBytes <= 5_000_000
+        }
+        if limited.count != clips.count { clips = limited }
+    }
+
+    private func updateMonitor() {
+        monitor?.cancel()
+        monitor = nil
+        guard capture, enabled, !paused else { return }
+        changeCount = NSPasteboard.general.changeCount
+        monitor = Timer.publish(every: 0.8, on: .main, in: .common).autoconnect().sink { [weak self] _ in
+            self?.capturePasteboard()
+        }
+    }
+
+    private func capturePasteboard() {
+        let board = NSPasteboard.general
+        guard changeCount != board.changeCount else { return }
+        changeCount = board.changeCount
+        let sensitive: [NSPasteboard.PasteboardType] = ["org.nspasteboard.ConcealedType",
+            "org.nspasteboard.TransientType", "org.nspasteboard.AutoGeneratedType", "com.agilebits.onepassword"]
+            .map { NSPasteboard.PasteboardType($0) }
+        let omitted = excludedApps.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard !omitted.contains(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""),
+              board.availableType(from: sensitive) == nil else { return }
+        if let value = board.string(forType: .fileURL), URL(string: value)?.isFileURL == true {
+            saveClip(value, captured: true, kind: .file)
+        } else if let raw = board.data(forType: .png) ?? board.data(forType: .tiff),
+                  raw.count <= 20_000_000,
+                  let source = CGImageSourceCreateWithData(raw as CFData, nil),
+                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                      kCGImageSourceCreateThumbnailFromImageAlways: true,
+                      kCGImageSourceCreateThumbnailWithTransform: true,
+                      kCGImageSourceThumbnailMaxPixelSize: 900
+                  ] as CFDictionary),
+                  let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
+                  png.count <= 1_000_000 {
+            saveClip("Image \(image.width) × \(image.height)", captured: true, kind: .image, payload: png)
+        } else if let text = board.string(forType: .string) {
+            let rtf = board.data(forType: .rtf).flatMap { $0.count <= 131_072 ? $0 : nil }
+            saveClip(text, captured: true, payload: rtf)
+        }
+    }
+
+    private func save<T: Encodable>(_ value: T, key: String) {
+        if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }
+    }
+
+    private static func load<T: Decodable>(_ defaults: UserDefaults, key: String) -> [T] {
+        guard let data = defaults.data(forKey: key) else { return [] }
+        return (try? JSONDecoder().decode([T].self, from: data)) ?? []
+    }
+}
+
+struct WorkspaceView: View {
+    private enum Section: String, CaseIterable { case notes = "Notes", tasks = "To-dos", clips = "Clips", reader = "Reader" }
+    @ObservedObject var store: WorkspaceStore
+    @State private var section = Section.notes
+    @State private var title = ""
+    @State private var clip = ""
+
+    var body: some View {
+        VStack(spacing: 8) {
+            PanelHeader(tab: .workspace) {
+                PanelSegments(title: "Workspace section", options: Section.allCases, selection: $section, label: \.rawValue)
+            }
+            Group {
+                switch section {
+                case .notes: editor
+                case .tasks: tasks
+                case .clips: clips
+                case .reader: WorkspaceReader(text: $store.script)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .dynamicNotchCard()
+        }
+    }
+
+    private var editor: some View {
+        TextEditor(text: $store.note)
+            .scrollContentBackground(.hidden)
+            .font(.system(size: 13))
+            .accessibilityLabel("Workspace notes")
+    }
+
+    private var tasks: some View {
+        VStack(spacing: 7) {
+            HStack {
+                TextField("New task", text: $title).textFieldStyle(.roundedBorder).onSubmit(addTask)
+                Action("Add", icon: "plus", action: addTask)
+            }
+            if store.tasks.isEmpty {
+                EmptyNotice(icon: "checklist", title: "No tasks yet", detail: "Add a task to keep it in reach.")
+            } else {
+                ScrollView {
+                    VStack(spacing: 4) {
+                        ForEach($store.tasks) { $task in
+                            HStack {
+                                Toggle(task.title, isOn: $task.done).toggleStyle(.checkbox)
+                                    .lineLimit(1).strikethrough(task.done)
+                                Spacer()
+                                IconAction("Remove task", icon: "trash") {
+                                    let id = task.id
+                                    store.tasks.removeAll { $0.id == id }
+                                }
+                            }.font(.system(size: 12))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var clips: some View {
+        VStack(spacing: 7) {
+            HStack {
+                TextField("Save text manually", text: $clip).textFieldStyle(.roundedBorder).onSubmit(addClip)
+                Action("Save", icon: "plus", action: addClip)
+            }
+            ClipboardPanel(store: store, showsHeader: false)
+        }
+    }
+
+    private func addTask() {
+        store.addTask(title)
+        title = ""
+    }
+
+    private func addClip() {
+        store.saveClip(clip)
+        clip = ""
+    }
+}
+
+private struct WorkspaceReader: View {
+    @Binding var text: String
+    @State private var reading = false
+    @State private var playing = false
+    @State private var passage = 0
+    @State private var speed = 145
+    @StateObject private var voice = ReaderVoice()
+    @State private var consumedWords = 0
+
+    var body: some View {
+        let chunks = passages
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                if reading {
+                    Action(playing ? "Pause" : "Auto", icon: playing ? "pause.fill" : "play.fill") {
+                        voice.stop()
+                        playing.toggle()
+                    }
+                    IconAction(voice.active ? "Stop voice following" : "Follow my voice", icon: voice.active ? "mic.fill" : "mic") {
+                        playing = false
+                        if voice.active { voice.stop() }
+                        else { consumedWords = 0; voice.start() }
+                    }
+                    .disabled(voice.preparing)
+                    IconAction("Previous passage", icon: "chevron.left") { passage -= 1 }.disabled(passage == 0)
+                    IconAction("Next passage", icon: "chevron.right") { passage += 1 }.disabled(passage >= chunks.count - 1)
+                    Spacer()
+                    Stepper("\(speed) wpm", value: $speed, in: 60...250, step: 10).font(.system(size: 10)).fixedSize()
+                    Button("Edit") { voice.stop(); playing = false; reading = false }.buttonStyle(.borderless)
+                } else {
+                    Spacer()
+                    Action("Read script", icon: "text.badge.eye") { passage = 0; reading = true }
+                        .disabled(chunks.isEmpty)
+                }
+            }
+            if reading && chunks.indices.contains(passage) {
+                Text(chunks[passage]).font(.system(size: 24, weight: .semibold)).lineLimit(3).minimumScaleFactor(0.7)
+                if chunks.indices.contains(passage + 1) {
+                    Text(chunks[passage + 1]).font(.system(size: 12)).foregroundStyle(muted).lineLimit(1)
+                }
+                if let message = voice.error {
+                    Text(message).font(.system(size: 10)).foregroundStyle(muted).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            } else {
+                TextEditor(text: $text).font(.system(size: 13)).scrollContentBackground(.hidden)
+                    .accessibilityLabel("Reader script")
+            }
+        }
+        .onDisappear { voice.stop() }
+        .onChange(of: voice.transcript) { _, transcript in
+            guard reading, chunks.indices.contains(passage) else { return }
+            while let consumed = ReaderVoice.matchEnd(passage: chunks[passage], transcript: transcript, after: consumedWords) {
+                consumedWords = consumed
+                if passage + 1 < chunks.count { passage += 1 }
+                else { voice.stop(); break }
+            }
+        }
+        .task(id: Timing(active: playing, index: passage, speed: speed)) {
+            guard playing, chunks.indices.contains(passage) else { return }
+            let words = chunks[passage].split(whereSeparator: \.isWhitespace).count
+            do { try await Task.sleep(for: .seconds(Double(words * 60) / Double(speed))) }
+            catch { return }
+            if passage + 1 < chunks.count { passage += 1 }
+            else { playing = false }
+        }
+    }
+
+    private var passages: [String] {
+        text.split(whereSeparator: \.isNewline).flatMap { line in
+            let words = line.split(whereSeparator: \.isWhitespace)
+            return stride(from: 0, to: words.count, by: 11).map { index in
+                words[index..<min(index + 11, words.count)].joined(separator: " ")
+            }
+        }
+    }
+
+    private struct Timing: Hashable {
+        let active: Bool
+        let index: Int
+        let speed: Int
+    }
+}

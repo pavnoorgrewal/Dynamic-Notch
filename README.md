@@ -70,7 +70,7 @@ Permissions (Automation, Calendar, Reminders, Camera, Microphone, Speech, Notifi
 
 ## Project Layout
 
-- `Sources/Cove/` — AppKit panel, springs, Home layouts, unified Calendar, media & Sound Output, Drop Box, widgets, and Settings.
+- `Sources/Dynamic-Notch/` — AppKit panel, springs, Home layouts, unified Calendar, media & Sound Output, Drop Box, widgets, and Settings.
 - `BrowserExtension/` — Chromium, Firefox, and Safari media readers plus native messaging launcher.
-- `Tests/CoveTests/` — Unit tests (`63/63` passing).
+- `Tests/Dynamic-NotchTests/` — Unit tests (`63/63` passing).
 - `Scripts/` — Build script (`build.sh`), icon generator (`MakeIcon.swift`), entitlements, and `agent-status.py`.

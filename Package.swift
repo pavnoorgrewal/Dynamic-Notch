@@ -2,11 +2,11 @@
 import PackageDescription
 
 let package = Package(
-    name: "DynamicNotch",
+    name: "Dynamic-Notch",
     platforms: [.macOS(.v14)],
-    products: [.executable(name: "DynamicNotch", targets: ["Cove"])],
+    products: [.executable(name: "DynamicNotch", targets: ["DynamicNotch"])],
     targets: [
-        .executableTarget(name: "Cove"),
-        .testTarget(name: "CoveTests", dependencies: ["Cove"])
+        .executableTarget(name: "DynamicNotch", path: "Sources/Dynamic-Notch"),
+        .testTarget(name: "DynamicNotchTests", dependencies: ["DynamicNotch"], path: "Tests/Dynamic-NotchTests")
     ]
 )
