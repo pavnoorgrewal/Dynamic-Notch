@@ -25,9 +25,8 @@ struct HomeView: View {
                 Divider()
                 Button("Settings…", action: settings)
             }
-        .popover(isPresented: $showsWorkspace, arrowEdge: .bottom) {
-            WorkspaceView(store: state.workspace).frame(width: 450, height: 245).padding(10)
-                .preferredColorScheme(.dark)
+        .notchContext(isPresented: $showsWorkspace, padding: 10) {
+            WorkspaceView(store: state.workspace).frame(width: 450, height: 245)
         }
         .onChange(of: state.homeLayout.contains(.reminders), initial: true) { _, visible in
             state.reminders.setVisible(visible, from: .home)
@@ -126,20 +125,22 @@ private struct HomeTileView: View {
                 case .clipboard: HomeClipboard(workspace: state.workspace, open: open)
                 case .camera where showsControls && tile.size == .wide:
                     CameraMirror(expanded: state.expanded, dismiss: { showsControls = false })
+                case .camera: HomeCamera(open: open)
                 case .awake: HomeAwake(store: state.awake, open: open)
-                case .agents: AgentStatusView(compact: true, open: open)
                 default: shortcut(compact: false)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .popover(isPresented: Binding(
-            get: { showsControls && !(tile.widget == .camera && tile.size == .wide) },
-            set: { showsControls = $0 }), arrowEdge: .bottom) {
+        .notchContext(isPresented: Binding(
+            get: { showsControls && state.expanded && !(tile.widget == .camera && tile.size == .wide) },
+            set: { showsControls = $0 }),
+            tint: contextTint,
+            padding: contextPadding) {
                 widgetControls
-                    .padding(11)
-                    .preferredColorScheme(.dark)
-                    .foregroundStyle(paper)
+        }
+        .onChange(of: state.expanded) { _, open in
+            if !open { showsControls = false }
         }
     }
 
@@ -153,6 +154,24 @@ private struct HomeTileView: View {
         }
     }
 
+    private var contextTint: Color {
+        switch tile.widget {
+        case .weather: state.weather.current?.condition.surfaceTint ?? Color(red: 0.36, green: 0.56, blue: 0.86)
+        case .camera: Color(red: 0.52, green: 0.42, blue: 0.90)
+        case .timer, .focus: FocusMode.timerTint.opacity(0.45)
+        case .awake: peach.opacity(0.45)
+        default: .clear
+        }
+    }
+
+    private var contextPadding: CGFloat {
+        switch tile.widget {
+        case .camera: 8
+        case .weather: 14
+        default: 12
+        }
+    }
+
     @ViewBuilder private var widgetControls: some View {
         switch tile.widget {
         case .timer, .focus:
@@ -160,26 +179,20 @@ private struct HomeTileView: View {
                 .frame(width: 270)
         case .camera:
             CameraMirror(expanded: showsControls && state.expanded, dismiss: { showsControls = false })
-                .frame(width: 290, height: 195)
+                .frame(width: 316, height: 206)
         case .clipboard:
             ClipboardPanel(store: state.workspace).frame(width: 420, height: 210)
         case .notes:
             QuickNotes(store: state.workspace).frame(width: 330, height: 190)
         case .weather:
-            NotchWeatherView(store: state.weather).frame(width: 310, height: 175)
+            NotchWeatherView(store: state.weather).frame(width: 332)
         case .system:
             SystemView(weather: state.weather, expanded: showsControls).frame(width: 390, height: 230)
         case .awake:
             StayAwakeView(store: state.awake).frame(width: 260, height: 125)
-        case .agents:
-            AgentStatusView().frame(width: 330, height: 200)
-        case .tools:
-            QuickToolsView().frame(width: 350, height: 210)
-        case .shortcuts:
-            ShortcutsView().frame(width: 350, height: 200)
         case .reminders:
             RemindersPanel(store: state.reminders).frame(width: 350, height: 210)
-        case .media, .agenda, .month, .shelf: EmptyView()
+        case .media, .agenda, .month, .shelf, .agents, .tools, .shortcuts: EmptyView()
         }
     }
 
@@ -414,21 +427,160 @@ private struct HomeCalendar: View {
 private struct HomeWeather: View {
     @ObservedObject var weather: WeatherStore
     let open: () -> Void
+    @State private var hovering = false
+
+    private var tint: Color {
+        weather.current?.condition.surfaceTint ?? Color(red: 0.36, green: 0.56, blue: 0.86)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HomeHeading(weather.city?.name ?? "Weather", icon: weather.current?.conditions.icon ?? "cloud.sun.fill",
-                        tint: DashboardWidget.weather.tint, action: open)
-            if let current = weather.current {
-                let temperature = weather.fahrenheit ? current.temperature_2m * 1.8 + 32 : current.temperature_2m
-                Text("\(Int(temperature.rounded()))°").font(.system(size: 31, weight: .medium, design: .rounded))
-                Text(current.conditions.title).font(.system(size: 11)).foregroundStyle(muted)
-            } else {
-                Text("Open Weather to choose a city.").font(.system(size: 11)).foregroundStyle(muted)
+        Button(action: open) {
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [tint.opacity(hovering ? 0.28 : 0.20), tint.opacity(0.06)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .strokeBorder(.white.opacity(hovering ? 0.16 : 0.08), lineWidth: 0.65)
+                    }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "location.fill")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(weather.current?.condition.primaryColor ?? .white.opacity(0.65))
+                        Text(weather.city?.name ?? "Weather")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.95))
+                            .lineLimit(1)
+                        Spacer(minLength: 2)
+                        if let current = weather.current {
+                            WeatherSymbolView(condition: current.condition, size: 15)
+                        } else {
+                            Image(systemName: "cloud.sun.fill")
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(.white.opacity(0.88), Color(red: 1.0, green: 0.78, blue: 0.28))
+                                .font(.system(size: 14))
+                        }
+                    }
+
+                    if let current = weather.current {
+                        Spacer(minLength: 0)
+                        Text(weather.formatTemperature(celsius: current.temperatureCelsius))
+                            .font(.system(size: 28, weight: .light, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        HStack(spacing: 5) {
+                            Text(current.condition.title)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.78))
+                                .lineLimit(1)
+                            Spacer(minLength: 2)
+                            if let high = weather.highCelsius, let low = weather.lowCelsius {
+                                Text("H:\(weather.formatTemperature(celsius: high, includeUnit: false)) L:\(weather.formatTemperature(celsius: low, includeUnit: false))")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.68))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                        }
+                    } else if weather.busy {
+                        Spacer(minLength: 0)
+                        HStack(spacing: 5) {
+                            ProgressView().controlSize(.mini)
+                            Text("Updating…")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.white.opacity(0.65))
+                        }
+                        Spacer(minLength: 0)
+                    } else {
+                        Spacer(minLength: 0)
+                        Text(weather.city == nil ? "Choose a city" : "Weather unavailable")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.72))
+                            .lineLimit(1)
+                        Text(weather.city == nil ? "Click to search" : "Click to retry")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.white.opacity(0.50))
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
             }
-            Spacer(minLength: 0)
+            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
         }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(weather.city.map { "Weather for \($0.label)" } ?? "Open Weather")
+        .accessibilityLabel(weather.city?.name ?? "Weather")
+        .accessibilityValue(weather.current.map { "\(weather.formatTemperature(celsius: $0.temperatureCelsius)), \($0.condition.title)" } ?? "Not loaded")
         .task { weather.refresh() }
+    }
+}
+
+private struct HomeCamera: View {
+    let open: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: open) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.56, green: 0.45, blue: 0.96).opacity(hovering ? 0.24 : 0.14),
+                                Color.white.opacity(hovering ? 0.08 : 0.04)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .strokeBorder(.white.opacity(hovering ? 0.16 : 0.08), lineWidth: 0.65)
+                    }
+
+                VStack(spacing: 6) {
+                    ZStack {
+                        Circle()
+                            .fill(.black.opacity(0.75))
+                            .overlay { Circle().strokeBorder(.white.opacity(0.24), lineWidth: 0.85) }
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    colors: [Color(red: 0.72, green: 0.63, blue: 1.0), Color(red: 0.28, green: 0.22, blue: 0.66), .black],
+                                    center: .topLeading, startRadius: 1, endRadius: 20
+                                )
+                            )
+                            .padding(4)
+                        Circle()
+                            .fill(.white.opacity(0.88))
+                            .frame(width: 4, height: 4)
+                            .offset(x: -5, y: -5)
+                    }
+                    .frame(width: 34, height: 34)
+
+                    Text("Camera")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Open Camera Mirror")
+        .accessibilityLabel("Camera Mirror")
     }
 }
 

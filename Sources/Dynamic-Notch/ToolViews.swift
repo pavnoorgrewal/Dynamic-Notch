@@ -430,10 +430,10 @@ struct AgendaView: View {
                             showTimes: agenda.showEventTimes,
                             onTap: { details = event }
                         )
-                        .popover(isPresented: Binding(
+                        .notchContext(isPresented: Binding(
                             get: { details?.id == event.id },
                             set: { if !$0 { details = nil } }
-                        ), arrowEdge: .trailing) {
+                        ), tint: CalendarStyle.swatchColor(for: event.color), padding: 0) {
                             CalendarEventDetailPopover(
                                 event: event,
                                 displayDay: agenda.date,

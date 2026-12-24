@@ -79,14 +79,14 @@ struct NotchSettings: View {
 
     enum Page: String, CaseIterable, Identifiable {
         case general = "General", appearance = "Appearance", home = "Homepage", widgets = "Widgets"
-        case media = "Now Playing", calendar = "Calendar", timer = "Timer", behavior = "Animations & Behavior"
+        case media = "Now Playing", calendar = "Calendar", weather = "Weather", timer = "Timer", behavior = "Animations & Behavior"
         case displays = "Displays", clipboard = "Clipboard & Files", permissions = "Permissions & Privacy"
         case advanced = "Advanced", about = "About"
 
         var id: Self { self }
         static let groups: [[Self]] = [
             [.general, .appearance, .home, .widgets],
-            [.media, .calendar, .timer, .behavior, .displays, .clipboard],
+            [.media, .calendar, .weather, .timer, .behavior, .displays, .clipboard],
             [.permissions, .advanced, .about]
         ]
 
@@ -98,6 +98,7 @@ struct NotchSettings: View {
             case .widgets: "square.grid.2x2"
             case .media: "play.circle"
             case .calendar: "calendar"
+            case .weather: "cloud.sun"
             case .timer: "timer"
             case .behavior: "cursorarrow.motionlines"
             case .displays: "display"
@@ -188,6 +189,7 @@ struct NotchSettings: View {
         case .widgets: widgets
         case .media: nowPlaying
         case .calendar: CalendarSettingsSection(state: state, agenda: state.agenda, showPermissions: { navigation.page = .permissions })
+        case .weather: WeatherSettingsSection(state: state, weather: state.weather)
         case .timer: timer
         case .behavior: behavior
         case .displays: displaySettings
@@ -357,7 +359,7 @@ struct NotchSettings: View {
                 }
                 widgetOptions
             }
-            Section("Additional Tools") {
+            Section("Workspace") {
                 Toggle("Offer Workspace in the Home context menu", isOn: $state.workspaceEnabled)
             }
         }
@@ -367,6 +369,7 @@ struct NotchSettings: View {
         switch widget {
         case .media: Button("Now Playing Settings…") { navigation.page = .media }
         case .agenda, .month: Button("Calendar Settings…") { navigation.page = .calendar }
+        case .weather: Button("Weather Settings…") { navigation.page = .weather }
         case .reminders: Button("Permission Settings…") { navigation.page = .permissions }
         case .focus, .timer: Button("Timer Settings…") { navigation.page = .timer }
         case .clipboard, .shelf: Button("Clipboard & Files Settings…") { navigation.page = .clipboard }
@@ -722,6 +725,66 @@ struct NotchSettings: View {
             try encoder.encode(SettingsArchive.capture(state)).write(to: url, options: .atomic)
             archiveMessage = "Settings exported."
         } catch { archiveMessage = error.localizedDescription }
+    }
+}
+
+private struct WeatherSettingsSection: View {
+    @ObservedObject var state: DynamicNotchState
+    @ObservedObject var weather: WeatherStore
+
+    var body: some View {
+        Group {
+            Section("Home Widget") {
+                Toggle("Show Weather on Home", isOn: Binding(
+                    get: { state.homeLayouts.current.contains(.weather) },
+                    set: { state.setOnHome(.weather, included: $0) }
+                ))
+                .disabled(!state.widgetIsEnabled(.weather))
+                if let tile = state.homeLayouts.current.tiles.first(where: { $0.widget == .weather }) {
+                    Picker("Weather widget size", selection: Binding(
+                        get: { tile.size },
+                        set: { size in state.editHome { $0.resize(.weather, to: size) } }
+                    )) {
+                        ForEach(DashboardWidget.weather.homeSizes) { Text($0.rawValue).tag($0) }
+                    }
+                }
+            }
+            Section("Units") {
+                Picker("Temperature unit", selection: $weather.unit) {
+                    ForEach(WeatherUnit.allCases) { unit in
+                        Text(unit.pickerTitle).tag(unit)
+                    }
+                }
+                Text("Changing units updates Home and the detailed Weather panel immediately without refetching forecast data.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Section("Location") {
+                if let city = weather.city {
+                    LabeledContent("Selected city", value: city.label)
+                    if let updated = weather.lastUpdated {
+                        LabeledContent("Last updated", value: updated.formatted(date: .omitted, time: .shortened))
+                    }
+                    HStack {
+                        Button("Refresh Now") { weather.refresh(force: true) }
+                            .disabled(weather.busy)
+                        Button("Clear Saved City", role: .destructive) { weather.clearCity() }
+                    }
+                } else {
+                    Text("No city selected. Click Weather on Home to search or use your current location.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Button(weather.locating ? "Locating…" : "Use Current Location") {
+                    weather.useCurrentLocation()
+                }
+                .disabled(weather.locating)
+                if let message = weather.message {
+                    Text(message).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            Section("Attribution") {
+                Link("Weather data by Open-Meteo", destination: URL(string: "https://open-meteo.com/")!)
+            }
+        }
     }
 }
 

@@ -175,7 +175,7 @@ struct HomeLayouts: Codable, Equatable {
 
     static func load(_ data: Data?, legacy: DashboardLayout) -> HomeLayouts {
         if let data, let value = try? JSONDecoder().decode(Self.self, from: data), value.isValid {
-            return value.migratingTimer().migratingCalendar()
+            return value.migratingTimer().migratingCalendar().migratingRemovedWidgets()
         }
 
         var layouts = HomeLayout.Preset.allCases.map { $0.makeLayout() }
@@ -187,7 +187,7 @@ struct HomeLayouts: Codable, Equatable {
                 }), at: 0)
             }
         }
-        return HomeLayouts(layouts: layouts, selected: layouts[0].id).migratingTimer().migratingCalendar()
+        return HomeLayouts(layouts: layouts, selected: layouts[0].id).migratingTimer().migratingCalendar().migratingRemovedWidgets()
     }
 
     func migratingTimer() -> Self {
@@ -222,6 +222,17 @@ struct HomeLayouts: Codable, Equatable {
                     return .init(widget: .agenda, size: resolvedSize)
                 }
                 return tiles.isEmpty ? nil : tiles
+            }
+        }
+        return result
+    }
+
+    func migratingRemovedWidgets() -> Self {
+        var result = self
+        for index in result.layouts.indices {
+            result.layouts[index].columns = result.layouts[index].columns.compactMap { column in
+                let kept = column.filter { !DashboardWidget.removedWidgets.contains($0.widget) }
+                return kept.isEmpty ? nil : kept
             }
         }
         return result

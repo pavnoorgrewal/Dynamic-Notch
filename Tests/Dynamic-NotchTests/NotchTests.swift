@@ -27,12 +27,12 @@ final class NotchTests: XCTestCase {
 
     func testDashboardLayoutRoundTripsAndMovesAcrossPages() throws {
         var layout = DashboardLayout.standard
-        XCTAssertFalse(layout.place(.awake, page: 0))
-        XCTAssertTrue(layout.place(.media, page: 1, before: .awake))
+        XCTAssertFalse(layout.place(.reminders, page: 0))
+        XCTAssertTrue(layout.place(.media, page: 1, before: .reminders))
         layout.resize(.media, page: 1)
         let mediaIndex = try XCTUnwrap(layout.pages[1].firstIndex { $0.widget == .media })
         XCTAssertTrue(layout.pages[1][mediaIndex].wide)
-        XCTAssertEqual(layout.pages[1][mediaIndex + 1].widget, .awake)
+        XCTAssertEqual(layout.pages[1][mediaIndex + 1].widget, .reminders)
         XCTAssertEqual(layout.pages[0].filter { $0.widget == .media }.count, 0)
         XCTAssertEqual(DashboardLayout.load(try JSONEncoder().encode(layout)), layout)
         XCTAssertEqual(DashboardLayout.load(Data([0x01])), .standard)

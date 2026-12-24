@@ -255,8 +255,8 @@ struct HomeNowPlaying: View {
                             NotchTransportButton("Next track", symbol: "forward.fill") { media.send(.next) }
                         }
                         NotchTransportButton("Sound Output", symbol: "speaker.wave.2") { showOutput.toggle() }
-                            .popover(isPresented: $showOutput, arrowEdge: .bottom) {
-                                SoundOutputView().preferredColorScheme(.dark)
+                            .notchContext(isPresented: $showOutput, padding: 0) {
+                                SoundOutputView()
                             }
                     }
                     .frame(maxWidth: .infinity)
@@ -274,8 +274,8 @@ struct HomeNowPlaying: View {
             }
         }
         .onChange(of: media.track?.id) { _, _ in seekDraft = nil }
-        .popover(isPresented: $showRecent, arrowEdge: .bottom) {
-            RecentTracksView(media: media).preferredColorScheme(.dark)
+        .notchContext(isPresented: $showRecent, padding: 0) {
+            RecentTracksView(media: media)
         }
     }
 

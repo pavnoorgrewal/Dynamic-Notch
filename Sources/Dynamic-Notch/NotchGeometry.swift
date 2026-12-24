@@ -133,10 +133,10 @@ struct DisplayLayout {
                 content = CGSize(width: max(home.width, 401), height: max(home.height, minimumHeight))
             case .today:
                 switch widget {
-                case .weather, .awake, .shortcuts: content = CGSize(width: 432, height: 226)
+                case .weather, .awake: content = CGSize(width: 432, height: 226)
                 case .focus, .timer: content = CGSize(width: 352, height: 179)
                 case .camera: content = CGSize(width: 475, height: 295)
-                case .notes, .reminders, .agents: content = CGSize(width: 504, height: 271)
+                case .notes, .reminders: content = CGSize(width: 504, height: 271)
                 default: content = CGSize(width: 520, height: 266)
                 }
             default: content = CGSize(width: 524, height: 262)

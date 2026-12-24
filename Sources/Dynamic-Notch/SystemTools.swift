@@ -242,7 +242,6 @@ struct SystemView: View {
         case status = "Status"
         case weather = "Weather"
         case apps = "Apps"
-        case shortcuts = "Shortcuts"
         case camera = "Camera"
     }
 
@@ -265,10 +264,9 @@ struct SystemView: View {
             }
             switch section {
             case .status: status
-            case .weather: NotchWeatherView(store: weather)
+            case .weather: NotchWeatherView(store: weather, embedded: true)
             case .apps: LauncherView()
-            case .shortcuts: ShortcutsView()
-            case .camera: CameraMirror(expanded: expanded, dismiss: { section = .status })
+            case .camera: CameraMirror(expanded: expanded, dismiss: { section = .status }, embedded: true)
             }
         }
     }

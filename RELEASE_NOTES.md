@@ -1,5 +1,10 @@
 # Dynamic Notch 5.4.0
 
+- Removed the standalone **Agents**, **Shortcuts**, and **Tools** widgets (including `agent-status.py` and `ShortcutsView.swift`). Existing saved layouts migrate cleanly without resetting Home or removing keyboard shortcuts.
+- Fixed the **Weather** double-conversion bug (`151°` vs `66°F`) by requesting and storing canonical Celsius internally and converting once via a shared `WeatherUnit` model (`Automatic`, `Fahrenheit`, `Celsius` in **Settings → Weather**).
+- Redesigned the Home **Weather** tile and contextual detail panel after Apple Weather with filled condition SF Symbols, clear units, feels-like/H/L, optional current-location lookup, collapsible city search, hourly forecast with precipitation chance, humidity, wind, sunrise, and stale-response protection.
+- Redesigned the **Camera** tile and live mirror preview with floating glass controls, aspect-ratio framing toggle, camera switcher, snapshot button, interruption/disconnect handling, and strict session teardown on close, dismiss, notch collapse, and app quit.
+- Replaced legacy arrow popovers across Home widgets, Calendar event details, Sound Output, and Recent Tracks with a shared rounded glass contextual panel (`NotchContextGlassContainer`) supporting Liquid Glass on macOS 26+, `NSVisualEffectView` on older macOS, Reduce Transparency/Increased Contrast fallbacks, Escape, and outside-click dismissal.
 - Raised the **Drop Box** heading into the upper band (clear of the camera housing and Settings gear) to expand the internal drop target by ~42 pt without changing outer Drop Box dimensions or dock position.
 - Unified **Agenda** and **Month** into a single **Calendar** widget on Home and in Settings, with automatic migration for existing saved layouts and preferences.
 - Removed week-number labels and the obsolete `Show week numbers` setting; simplified the selected-date header to `THU 24`.

@@ -25,7 +25,7 @@ Built with SwiftUI, AppKit, and EventKit for macOS 14+ (Apple silicon & Intel). 
 | **Unified Calendar** | Combines your agenda and monthly grid into one widget using real Apple Calendar colors (`EKCalendar.cgColor`). Click any date to browse, add events (timed or all-day), or filter calendars. |
 | **Drop Box** | Drag files or links over the notch to stash references, preview with Quick Look, share, or drag them back out. Removing items never deletes the original files. |
 | **Timer & Stay Awake** | Borderless minute ruler with instant digit updates, saved durations, repeat mode, named timers, and preset/indefinite Stay Awake controls. |
-| **Customizable Home** | Choose **Compact**, **Productivity**, **Minimal**, or build your own layouts in the visual editor. Extra widgets live in **Settings → Widgets** (Weather, Notes, Reminders, Clipboard, Camera, Shortcuts, System Monitor, Agents). |
+| **Customizable Home** | Choose **Compact**, **Productivity**, **Minimal**, or build your own layouts in the visual editor. Extra widgets live in **Settings → Widgets** (Weather, Notes, Reminders, Clipboard, Camera, System Monitor, Stay Awake). |
 | **Compact Activities** | Shows album artwork with hover metadata preview, two-finger track swipes, active timer countdowns, upcoming meetings, and battery notices. |
 
 ---
@@ -64,7 +64,7 @@ Permissions (Automation, Calendar, Reminders, Camera, Microphone, Speech, Notifi
 - Clipboard history, notes, reminders, bookmarks, and Drop Box references stay **local to your Mac**.
 - Concealed/transient clipboard entries and excluded apps are skipped automatically.
 - Browser extension messages stay inside a user-owned local Unix socket and never save to Recent Tracks.
-- Weather uses [Open-Meteo](https://open-meteo.com/) for personal, non-commercial use.
+- **Weather** uses [Open-Meteo](https://open-meteo.com/) for personal, non-commercial use. Optional current-location lookup runs only when you click the location button.
 
 ---
 
@@ -72,5 +72,5 @@ Permissions (Automation, Calendar, Reminders, Camera, Microphone, Speech, Notifi
 
 - `Sources/Dynamic-Notch/` — AppKit panel, springs, Home layouts, unified Calendar, media & Sound Output, Drop Box, widgets, and Settings.
 - `BrowserExtension/` — Chromium, Firefox, and Safari media readers plus native messaging launcher.
-- `Tests/Dynamic-NotchTests/` — Unit tests (`63/63` passing).
-- `Scripts/` — Build script (`build.sh`), icon generator (`MakeIcon.swift`), entitlements, and `agent-status.py`.
+- `Tests/Dynamic-NotchTests/` — Automated unit tests.
+- `Scripts/` — Build script (`build.sh`), icon generator (`MakeIcon.swift`), and entitlements.

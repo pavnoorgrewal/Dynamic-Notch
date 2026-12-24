@@ -3,7 +3,10 @@ import SwiftUI
 
 enum DashboardWidget: String, Codable, CaseIterable, Identifiable {
     case media, agenda, weather, notes, focus, camera, clipboard, shelf, system, shortcuts, awake, agents, tools, reminders, timer, month
-    static let visibleCases = allCases.filter { $0 != .focus && $0 != .month }
+    static let visibleCases = allCases.filter {
+        $0 != .focus && $0 != .month && $0 != .agents && $0 != .shortcuts && $0 != .tools
+    }
+    static let removedWidgets: Set<DashboardWidget> = [.agents, .shortcuts, .tools]
     var id: Self { self }
     var homeSizes: [HomeWidgetSize] {
         self == .media || self == .agenda || self == .month ? [.regular, .wide] : HomeWidgetSize.allCases
@@ -83,8 +86,8 @@ struct DashboardLayout: Codable, Equatable {
     var pages: [[Tile]]
 
     static let standard = Self(pages: [
-        [.media, .agenda, .weather, .notes, .timer, .camera, .clipboard, .tools, .agents, .shelf].map { Tile(widget: $0) },
-        [.system, .shortcuts, .awake, .reminders].map { Tile(widget: $0) }, []
+        [.media, .agenda, .weather, .notes, .timer, .camera, .clipboard, .shelf, .system, .awake].map { Tile(widget: $0) },
+        [.reminders].map { Tile(widget: $0) }, []
     ])
 
     static let essentials = Self(pages: [
@@ -99,7 +102,13 @@ struct DashboardLayout: Codable, Equatable {
 
     static func load(_ data: Data?) -> Self {
         guard let data, let saved = try? JSONDecoder().decode(Self.self, from: data), saved.isValid else { return .standard }
-        return saved.migratingTimer().migratingCalendar()
+        return saved.migratingTimer().migratingCalendar().migratingRemovedWidgets()
+    }
+
+    func migratingRemovedWidgets() -> Self {
+        Self(pages: pages.map { page in
+            page.filter { !DashboardWidget.removedWidgets.contains($0.widget) }
+        })
     }
 
     func migratingTimer() -> Self {

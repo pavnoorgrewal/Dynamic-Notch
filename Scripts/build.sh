@@ -33,7 +33,6 @@ bundle="$stage/Dynamic Notch.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 install -m 755 "$bin/DynamicNotch" "$bundle/Contents/MacOS/DynamicNotch"
 install -m 644 Scripts/Info.plist "$bundle/Contents/Info.plist"
-install -m 644 Scripts/agent-status.py "$bundle/Contents/Resources/agent-status.py"
 
 browser="$bundle/Contents/Resources/Browser Extension"
 mkdir -p "$browser/Chromium" "$browser/Firefox" "$browser/Safari"

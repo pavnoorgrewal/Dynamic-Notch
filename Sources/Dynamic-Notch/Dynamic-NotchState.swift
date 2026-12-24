@@ -345,6 +345,7 @@ final class DynamicNotchState: ObservableObject {
             advanced.options.experience.hiddenWidgets.remove(.month)
             if !hideCalendar { advanced.options.experience.hiddenWidgets.remove(.agenda) }
         }
+        advanced.options.experience.hiddenWidgets.subtract(DashboardWidget.removedWidgets)
         workspace = WorkspaceStore(defaults: defaults)
         timerBoard = TimerBoardStore(defaults: defaults)
         workspaceEnabled = defaults.bool(forKey: "Notch.workspaceEnabled")

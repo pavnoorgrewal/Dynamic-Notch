@@ -56,6 +56,7 @@ struct SettingsArchive: Codable {
         "Notch.cameraFit": .flag(false), "Notch.clipLimit": .number(50),
         "Notch.clipRetentionDays": .number(0), "Notch.clipExcludedApps": .text(""),
         "Workspace.captureClipboard": .flag(false),
+        WeatherDefaultsKey.unit: .text(WeatherUnit.automatic.rawValue),
         CalendarDefaultsKey.showAllDay: .flag(true),
         CalendarDefaultsKey.showTimes: .flag(true),
         CalendarDefaultsKey.useCalendarColors: .flag(true)
@@ -78,7 +79,9 @@ struct SettingsArchive: Codable {
             default: FocusSession.minutes.contains(number)
             }
         case (.text(let text), .text):
-            key == "Notch.focusSound" ? FocusSound(rawValue: text) != nil : text.utf8.count <= 8_192
+            key == "Notch.focusSound" ? FocusSound(rawValue: text) != nil
+                : key == WeatherDefaultsKey.unit ? WeatherUnit(rawValue: text) != nil
+                : text.utf8.count <= 8_192
         default: false
         }
     }
@@ -129,8 +132,9 @@ struct SettingsArchive: Codable {
             state.advanced.options.experience.hiddenWidgets.remove(.month)
             if !hideCalendar { state.advanced.options.experience.hiddenWidgets.remove(.agenda) }
         }
-        state.homeLayouts = home?.migratingTimer().migratingCalendar() ?? HomeLayouts.load(nil, legacy: .standard)
-        state.dashboard = library.migratingTimer().migratingCalendar()
+        state.advanced.options.experience.hiddenWidgets.subtract(DashboardWidget.removedWidgets)
+        state.homeLayouts = home?.migratingTimer().migratingCalendar().migratingRemovedWidgets() ?? HomeLayouts.load(nil, legacy: .standard)
+        state.dashboard = library.migratingTimer().migratingCalendar().migratingRemovedWidgets()
         state.dashboardPage = 0
         state.updateTabOrder(dockOrder)
         state.compactDock = defaults.bool(forKey: "Notch.compactDock")
@@ -144,6 +148,7 @@ struct SettingsArchive: Codable {
         state.usePreset(state.preset(for: state.mode), for: state.mode, preservePaused: true)
         state.reconcileDestination()
         state.agenda.syncPreferencesFromDefaults()
+        state.weather.syncPreferencesFromDefaults()
         state.refreshFocusNotificationSchedule()
         state.media.reloadConfiguration()
     }

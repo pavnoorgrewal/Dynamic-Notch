@@ -18,6 +18,7 @@
     <key>NSCalendarsFullAccessUsageDescription</key><string>Dynamic Notch shows your calendar events and saves events you create in Agenda.</string>
     <key>NSRemindersFullAccessUsageDescription</key><string>Dynamic Notch shows your reminder lists and saves changes you make in the Reminders widget.</string>
     <key>NSCameraUsageDescription</key><string>Dynamic Notch uses your camera for an on-screen mirror when you start a preview.</string>
+    <key>NSLocationWhenInUseUsageDescription</key><string>Dynamic Notch uses your current location only when you request local weather.</string>
     <key>NSMicrophoneUsageDescription</key><string>Dynamic Notch can follow your reading pace when you turn on Voice in the optional script reader.</string>
     <key>NSSpeechRecognitionUsageDescription</key><string>Dynamic Notch recognizes your voice on this Mac to advance the script reader.</string>
 </dict>
