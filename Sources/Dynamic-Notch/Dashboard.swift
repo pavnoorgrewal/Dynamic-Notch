@@ -62,13 +62,16 @@ enum DashboardWidget: String, Codable, CaseIterable, Identifiable {
     }
     var tint: Color {
         switch self {
-        case .agenda, .month: Color(red: 1, green: 0.46, blue: 0.45)
+        case .agenda, .month: Color(nsColor: .systemRed)
         case .focus: FocusMode.focus.tint
-        case .media, .camera: Color(red: 0.72, green: 0.63, blue: 1)
+        case .media, .camera: Color(nsColor: .systemPurple)
         case .timer: FocusMode.timerTint
-        case .weather, .notes, .awake: Color(red: 1, green: 0.80, blue: 0.39)
-        case .shelf, .tools: Color(red: 0.55, green: 0.74, blue: 1)
-        case .clipboard, .system: Color(red: 0.52, green: 0.87, blue: 0.76)
+        case .weather: Color(nsColor: .systemBlue)
+        case .notes: Color(nsColor: .systemYellow)
+        case .awake: Color(nsColor: .systemOrange)
+        case .shelf, .tools: Color(nsColor: .systemBlue)
+        case .clipboard: Color(nsColor: .systemTeal)
+        case .system: Color(nsColor: .systemGreen)
         case .shortcuts, .agents, .reminders: Color(red: 0.88, green: 0.87, blue: 1)
         }
     }

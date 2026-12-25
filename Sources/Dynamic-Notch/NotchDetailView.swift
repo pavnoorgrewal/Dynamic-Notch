@@ -1,0 +1,93 @@
+import SwiftUI
+
+struct NotchDetailView: View {
+    @ObservedObject var state: DynamicNotchState
+    @ObservedObject private var agenda: AgendaStore
+    @ObservedObject private var media: MediaStore
+    let detail: NotchDetail
+
+    init(state: DynamicNotchState, detail: NotchDetail) {
+        self.state = state
+        self.agenda = state.agenda
+        self.media = state.media
+        self.detail = detail
+    }
+
+    var body: some View {
+        switch detail {
+        case .calendar:
+            AgendaView(agenda: agenda, goBack: back, openComposer: { state.showDetail(.newEvent) },
+                       openEvent: { state.showDetail(.event($0)) })
+        case .newEvent:
+            CalendarEventComposer(agenda: agenda, cancel: back, saved: back)
+                .padding(.top, 2)
+        default:
+            VStack(alignment: .leading, spacing: NotchDesign.widgetSpacing) {
+                HStack(spacing: NotchDesign.widgetSpacing) {
+                    IconAction("Back", icon: "chevron.left", diameter: 23, action: back)
+                    Text(detail.title)
+                        .font(NotchDesign.heading)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                }
+                .frame(height: NotchDesign.detailHeader)
+
+                detailContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .padding(.top, 3)
+        }
+    }
+
+    private func back() { state.goBack() }
+
+    @ViewBuilder private var detailContent: some View {
+        switch detail {
+        case .event(let id):
+            if let event = agenda.events.first(where: { $0.id == id }) {
+                ScrollView {
+                    CalendarEventDetailView(event: event, displayDay: agenda.date,
+                                            useCalendarColors: agenda.useCalendarColors, onOpenCalendar: agenda.openCalendar)
+                        .dynamicNotchCard()
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            } else {
+                EmptyNotice(icon: "calendar", title: "Event unavailable", detail: "Return to Calendar to refresh the day.")
+            }
+        case .weather, .systemWeather:
+            ScrollView {
+                NotchWeatherView(store: state.weather)
+                    .padding(.bottom, 5)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        case .camera, .systemCamera:
+            CameraMirror(expanded: state.expanded && state.detail == detail, dismiss: back)
+        case .soundOutput:
+            SoundOutputView(track: media.track, artwork: media.artwork)
+        case .recentTracks:
+            RecentTracksView(media: media)
+        case .timer:
+            FocusTimerView(state: state, size: .wide, prominent: true)
+                .padding(12)
+                .dynamicNotchCard()
+        case .clipboard:
+            ClipboardPanel(store: state.workspace, showsHeader: false)
+        case .notes:
+            QuickNotes(store: state.workspace)
+        case .system:
+            SystemView(open: state.showDetail)
+        case .systemApps:
+            LauncherView()
+        case .systemSound:
+            SoundOutputView()
+        case .awake:
+            StayAwakeView(store: state.awake)
+        case .reminders:
+            RemindersPanel(store: state.reminders)
+        case .workspace:
+            WorkspaceView(store: state.workspace)
+        case .calendar, .newEvent:
+            EmptyView()
+        }
+    }
+}

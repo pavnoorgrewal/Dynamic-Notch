@@ -25,6 +25,7 @@ enum NotchPresentation: Equatable {
     case compact(CompactActivity)
     case hover(CompactActivity)
     case mediaPreview
+    case detail(NotchDetail)
     case expanded(DynamicNotchTab, DashboardWidget?)
 
     init(expanded: Bool, activity: CompactActivity, tab: DynamicNotchTab, widget: DashboardWidget?, preview: Bool = false, acknowledgesHover: Bool = false) {

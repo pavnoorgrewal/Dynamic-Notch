@@ -16,6 +16,8 @@ private struct OutputSnapshot {
 }
 
 struct SoundOutputView: View {
+    var track: MediaTrack?
+    var artwork: NSImage?
     @State private var snapshot = OutputSnapshot()
     @State private var loaded = false
     @State private var message: String?
@@ -25,7 +27,15 @@ struct SoundOutputView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
-                Text("Sound Output").font(.headline)
+                if let track {
+                    NotchArtwork(image: artwork, size: 32, radius: 7)
+                    VStack(alignment: .leading, spacing: 2) {
+                        ScrollingTrackTitle(title: track.title)
+                        Text(track.artist).font(NotchDesign.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel([track.title, track.artist].filter { !$0.isEmpty }.joined(separator: ", "))
+                }
                 Spacer()
                 if let muted = snapshot.muted {
                     Button {
@@ -77,12 +87,12 @@ struct SoundOutputView: View {
                     }
                 }
                 .scrollIndicators(.automatic)
-                .frame(height: min(6, CGFloat(snapshot.devices.count)) * 39 - 5)
+                .frame(maxHeight: min(6, CGFloat(snapshot.devices.count)) * 39 - 5)
             }
             if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
         }
-        .padding(12)
-        .frame(width: 278)
+        .padding(.horizontal, 2)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .task(id: snapshot.selected) {
             for await _ in AudioSettings.changes(for: snapshot.selected) {
                 var next = await OutputSnapshot.read()
@@ -115,8 +125,9 @@ private struct OutputRow: View {
                         .background(alignment: .leading) {
                             Rectangle().fill(.white.opacity(0.83)).frame(width: bounds.size.width * volume)
                         }
-                        .background(Color(white: 0.66).opacity(opaque ? 1 : 0.92))
+                        .background(Color(white: 0.66).opacity(opaque ? 1 : 0.82))
                         .clipShape(Capsule())
+                        .notchGlass(in: Capsule(), tint: .white.opacity(0.28), interactive: true)
                         .contentShape(Capsule())
                         .gesture(DragGesture(minimumDistance: 0)
                             .onChanged { adjust(min(1, max(0, $0.location.x / bounds.size.width)), false) }
@@ -136,8 +147,8 @@ private struct OutputRow: View {
             } else {
                 Button(action: select) {
                     rowLabel
-                        .background(opaque ? Color(white: selected ? 0.76 : 0.23)
-                                    : .white.opacity(selected ? 0.70 : hovering ? 0.18 : 0.10), in: Capsule())
+                        .background(.white.opacity(selected ? 0.72 : hovering ? 0.12 : 0.02), in: Capsule())
+                        .notchGlass(in: Capsule(), interactive: true)
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain).accessibilityLabel(device.name)

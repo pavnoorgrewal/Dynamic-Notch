@@ -28,6 +28,45 @@ final class RefinementTests: XCTestCase {
     }
 
     @MainActor
+    func testIntegratedDetailsRestoreHomeAndCalendarWithoutResizingCalendar() {
+        let name = "DynamicNotch.Detail." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let media = MediaStore(defaults: defaults, running: { _ in false }, run: { _ in (0, "") },
+                               musicCover: { _ in nil }, polls: false)
+        let state = DynamicNotchState(defaults: defaults, media: media, agenda: AgendaStore(access: TestAgendaAccess()))
+        let screen = CGRect(x: 0, y: 0, width: 1280, height: 800)
+        let layout = DisplayLayout(screenFrame: screen, visibleFrame: screen,
+                                   cameraArea: CGRect(x: 548, y: 768, width: 184, height: 32), topInset: 32)
+        state.expanded = true
+        for widget in DashboardWidget.visibleCases {
+            state.setOnHome(widget, included: true)
+            guard let detail = NotchDetail(widget: widget) else { continue }
+            state.showDetail(detail)
+            XCTAssertEqual(state.route, .detail(detail))
+            XCTAssertEqual(state.page, .home)
+            let frame = state.frame(in: layout)
+            XCTAssertEqual(frame.midX, layout.center)
+            XCTAssertEqual(frame.maxY, layout.anchor)
+            XCTAssertTrue(screen.contains(frame))
+            XCTAssertTrue(state.goBack())
+            XCTAssertEqual(state.route, .home)
+        }
+        state.showDetail(.calendar)
+        let calendar = state.frame(in: layout)
+        state.showDetail(.newEvent)
+        XCTAssertEqual(state.frame(in: layout), calendar)
+        XCTAssertTrue(state.goBack())
+        state.showDetail(.event("fixture"))
+        XCTAssertEqual(state.frame(in: layout), calendar)
+        XCTAssertTrue(state.goBack())
+        XCTAssertEqual(state.route, .detail(.calendar))
+        state.showPage(.dropBox)
+        XCTAssertFalse(state.goBack())
+        XCTAssertEqual(state.route, .dropBox)
+    }
+
+    @MainActor
     func testHomeCalendarDetailKeepsTheOriginalAgendaFrame() {
         let name = "DynamicNotch.Refinement." + UUID().uuidString
         let defaults = UserDefaults(suiteName: name)!
@@ -46,16 +85,16 @@ final class RefinementTests: XCTestCase {
         for widget in [DashboardWidget.agenda, .month] {
             state.showCalendarDetail(widget)
             XCTAssertEqual(state.page, .home)
-            XCTAssertEqual(state.homeDetail, widget)
+            XCTAssertEqual(state.detail, .calendar)
             XCTAssertEqual(state.frame(in: layout), agendaFrame)
         }
         state.showPage(.dropBox)
         state.showCalendarDetail(.agenda)
-        XCTAssertNil(state.homeDetail)
+        XCTAssertNil(state.detail)
         XCTAssertEqual(state.page, .dropBox)
         state.showPage(.home)
         state.showCalendarDetail(.timer)
-        XCTAssertNil(state.homeDetail)
+        XCTAssertNil(state.detail)
     }
 
     @MainActor

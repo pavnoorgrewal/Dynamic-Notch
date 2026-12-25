@@ -117,6 +117,9 @@ struct DisplayLayout {
             let hover = hoverSize(compactSize)
             size = CGSize(width: max(hover.width, min(metadataWidth, hover.width + 72)),
                           height: hover.height + NotchInteraction.previewHeight)
+        case .detail(let detail):
+            size = CGSize(width: detail.size.width * profile.widthScale,
+                          height: idleSize.height + detail.size.height * profile.heightScale)
         case let .expanded(tab, widget):
             let home = CGSize(width: homeWidth.map { max(idleSize.width + 26, $0 + 26) } ?? 448,
                               height: homeHeight.map { $0 + NotchChrome.dockReserve + 10 } ?? 165)

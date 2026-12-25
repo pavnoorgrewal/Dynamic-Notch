@@ -72,7 +72,11 @@ final class DynamicNotchState: ObservableObject {
         return duration >= 6_000
     }
     var expandedPresentation: NotchPresentation {
-        .expanded(page == .dropBox ? .shelf : homeDetail == nil ? .today : .agenda, nil)
+        switch route {
+        case .home: .expanded(.today, nil)
+        case .dropBox: .expanded(.shelf, nil)
+        case .detail(let detail): .detail(detail)
+        }
     }
 
     var presentation: NotchPresentation {
@@ -123,18 +127,38 @@ final class DynamicNotchState: ObservableObject {
         }
     }
 
-    @Published private(set) var page: NotchPage = .home
-    @Published private(set) var homeDetail: DashboardWidget?
+    @Published private(set) var route: NotchRoute = .home
+    var page: NotchPage { route.page }
+    var detail: NotchDetail? {
+        if case .detail(let detail) = route { return detail }
+        return nil
+    }
 
     func showPage(_ page: NotchPage) {
-        homeDetail = nil
-        self.page = page
+        restoreRoute(page == .home ? .home : .dropBox)
+    }
+
+    func restoreRoute(_ route: NotchRoute) {
+        if self.route != route { self.route = route }
+        reconcileDestination()
         if page == .home { shelfDropTargeted = false }
     }
 
+    func showDetail(_ detail: NotchDetail) {
+        guard page == .home else { return }
+        restoreRoute(.detail(detail))
+    }
+
+    @discardableResult
+    func goBack() -> Bool {
+        guard let detail else { return false }
+        restoreRoute(detail.parent)
+        return true
+    }
+
     func showCalendarDetail(_ widget: DashboardWidget) {
-        guard (widget == .agenda || widget == .month), page == .home, homeLayout.contains(.agenda) else { return }
-        homeDetail = widget
+        guard (widget == .agenda || widget == .month), homeLayout.contains(.agenda) else { return }
+        showDetail(.calendar)
     }
 
     @Published var dashboardPage = 0
@@ -196,7 +220,12 @@ final class DynamicNotchState: ObservableObject {
     }
 
     func reconcileDestination() {
-        if homeDetail != nil && !homeLayout.contains(.agenda) { showPage(.home) }
+        guard let detail else { return }
+        if let widget = detail.widget, !widgetIsEnabled(widget) || !homeLayout.contains(widget) {
+            route = .home
+        } else if detail == .workspace && !workspaceEnabled {
+            route = .home
+        }
     }
 
     func openDefaultPage() {

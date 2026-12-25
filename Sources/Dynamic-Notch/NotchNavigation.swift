@@ -1,0 +1,80 @@
+import SwiftUI
+
+enum NotchRoute: Hashable {
+    case home
+    case dropBox
+    case detail(NotchDetail)
+
+    var page: NotchPage {
+        self == .dropBox ? .dropBox : .home
+    }
+}
+
+enum NotchDetail: Hashable {
+    case calendar, newEvent, event(String)
+    case weather, camera, soundOutput, recentTracks, timer, clipboard, notes, system, awake, reminders, workspace
+    case systemWeather, systemCamera, systemSound, systemApps
+
+    init?(widget: DashboardWidget) {
+        switch widget {
+        case .agenda, .month: self = .calendar
+        case .weather: self = .weather
+        case .camera: self = .camera
+        case .timer, .focus: self = .timer
+        case .clipboard: self = .clipboard
+        case .notes: self = .notes
+        case .system: self = .system
+        case .awake: self = .awake
+        case .reminders: self = .reminders
+        default: return nil
+        }
+    }
+
+    var parent: NotchRoute {
+        switch self {
+        case .newEvent, .event: .detail(.calendar)
+        case .systemWeather, .systemCamera, .systemSound, .systemApps: .detail(.system)
+        default: .home
+        }
+    }
+
+    var widget: DashboardWidget? {
+        switch self {
+        case .calendar, .newEvent, .event: .agenda
+        case .weather: .weather
+        case .camera: .camera
+        case .soundOutput, .recentTracks: .media
+        case .timer: .timer
+        case .clipboard: .clipboard
+        case .notes: .notes
+        case .system, .systemWeather, .systemCamera, .systemSound, .systemApps: .system
+        case .awake: .awake
+        case .reminders: .reminders
+        case .workspace: nil
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .newEvent: "New Event"
+        case .event: "Calendar Event"
+        case .soundOutput: "Sound Output"
+        case .recentTracks: "Recent Tracks"
+        case .workspace: "Workspace"
+        case .systemWeather: "Weather"
+        case .systemCamera: "Camera"
+        case .systemSound: "Sound Output"
+        case .systemApps: "Apps"
+        default: widget?.title ?? ""
+        }
+    }
+
+    var size: CGSize {
+        switch self {
+        case .calendar, .newEvent, .event: CGSize(width: 468, height: 242)
+        case .soundOutput, .recentTracks, .timer, .awake: CGSize(width: 376, height: 230)
+        case .notes, .reminders, .workspace: CGSize(width: 488, height: 270)
+        case .weather, .camera, .clipboard, .system, .systemWeather, .systemCamera, .systemSound, .systemApps: CGSize(width: 532, height: 302)
+        }
+    }
+}

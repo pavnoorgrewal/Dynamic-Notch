@@ -493,7 +493,7 @@ private struct SelectedDayGeometry: ViewModifier {
     }
 }
 
-struct CalendarEventDetailPopover: View {
+struct CalendarEventDetailView: View {
     let event: AgendaEvent
     let displayDay: Date
     let useCalendarColors: Bool
@@ -540,7 +540,7 @@ struct CalendarEventDetailPopover: View {
             .padding(.top, 2)
         }
         .padding(14)
-        .frame(minWidth: 220, maxWidth: 290, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .preferredColorScheme(.dark)
     }
 }

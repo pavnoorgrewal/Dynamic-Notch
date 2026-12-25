@@ -238,135 +238,94 @@ enum AudioSettings {
 }
 
 struct SystemView: View {
-    private enum Section: String, CaseIterable {
-        case status = "Status"
-        case weather = "Weather"
-        case apps = "Apps"
-        case camera = "Camera"
-    }
-
-    @ObservedObject var weather: WeatherStore
-    let expanded: Bool
-    @State private var section: Section = .status
+    let open: (NotchDetail) -> Void
     @State private var stats = SystemStats.read()
     @State private var cpu: Int?
     @State private var network: (received: Int64, sent: Int64)?
-    @State private var devices: [OutputDevice] = []
-    @State private var selected: AudioDeviceID = 0
-    @State private var volume: Double?
-    @State private var adjustingVolume = false
 
     var body: some View {
-        VStack(spacing: 8) {
-            PanelHeader(tab: .system) {
-                PanelSegments(title: "System section", options: Section.allCases,
-                              selection: $section, label: \.rawValue)
+        HStack(alignment: .top, spacing: NotchDesign.widgetSpacing) {
+            VStack(alignment: .leading, spacing: 10) {
+                if let battery = stats.battery {
+                    measure("Battery", symbol: battery.charging ? "bolt.fill" : "battery.75percent",
+                            percent: battery.percent, color: battery.percent <= 20 ? Color(nsColor: .systemOrange) : Color(nsColor: .systemGreen))
+                }
+                if let cpu {
+                    measure("CPU load", symbol: "cpu", percent: cpu,
+                            color: Color(nsColor: cpu > 85 ? .systemRed : .systemBlue))
+                } else {
+                    metric("CPU load", value: "—", icon: "cpu")
+                }
+                if let free = stats.freeStorage {
+                    metric("Free storage", value: bytes(free), icon: "internaldrive")
+                }
+                if let used = stats.memoryInUse {
+                    metric("Memory in use", value: bytes(Int64(used)), icon: "memorychip")
+                }
+                if let network {
+                    metric("Network ↓ / ↑", value: "\(bytes(network.received))/s · \(bytes(network.sent))/s", icon: "network")
+                }
             }
-            switch section {
-            case .status: status
-            case .weather: NotchWeatherView(store: weather, embedded: true)
-            case .apps: LauncherView()
-            case .camera: CameraMirror(expanded: expanded, dismiss: { section = .status }, embedded: true)
+            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .dynamicNotchCard()
+
+            VStack(spacing: 7) {
+                shortcut("Sound Output", symbol: "speaker.wave.2", detail: .systemSound)
+                shortcut("Weather", symbol: "cloud.sun", detail: .systemWeather)
+                shortcut("Apps", symbol: "square.grid.2x2", detail: .systemApps)
+                shortcut("Camera", symbol: "camera", detail: .systemCamera)
             }
+            .frame(width: 130)
         }
-    }
-
-    private var status: some View {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 9) {
-                    SectionLabel("Mac", icon: "desktopcomputer")
-                    if let battery = stats.battery {
-                        metric("Battery", value: "\(battery.percent)%", icon: battery.charging ? "bolt.fill" : "battery.75percent")
-                    }
-                    if let free = stats.freeStorage {
-                        metric("Free storage", value: bytes(free), icon: "internaldrive")
-                    }
-                    metric("CPU load", value: cpu.map { "\($0)%" } ?? "—", icon: "cpu")
-                    if let used = stats.memoryInUse {
-                        metric("Memory in use", value: bytes(Int64(used)), icon: "memorychip")
-                    }
-                    if let network {
-                        metric("Network ↓ / ↑", value: "\(bytes(network.received))/s · \(bytes(network.sent))/s", icon: "network")
-                    }
-                    Spacer(minLength: 0)
-                }
-                .frame(width: 200, alignment: .leading)
-                .frame(maxHeight: .infinity)
-                .padding(11)
-                .dynamicNotchCard()
-
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack {
-                        SectionLabel("Sound output", icon: "speaker.wave.2")
-                        Spacer()
-                        IconAction("Sound Settings", icon: "gearshape") {
-                            if let url = URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension") {
-                                NSWorkspace.shared.open(url)
-                            }
-                        }
-                    }
-                    if devices.isEmpty {
-                        Text("No audio outputs found.").foregroundStyle(muted).font(.system(size: 11))
-                    } else {
-                        Picker("Output device", selection: Binding(get: { selected }, set: selectOutput)) {
-                            ForEach(devices) { device in Text(device.name).tag(device.id) }
-                        }
-                        .labelsHidden()
-                    }
-                    if let volume {
-                        HStack(spacing: 8) {
-                            Image(systemName: "speaker.fill").foregroundStyle(muted)
-                            Slider(value: Binding(get: { self.volume ?? volume }, set: changeVolume), in: 0...1) {
-                                Text("Output volume")
-                            } onEditingChanged: { adjustingVolume = $0 }
-                            Text("\(Int((volume * 100).rounded()))%")
-                                .font(.system(size: 10, design: .monospaced)).foregroundStyle(muted)
-                        }
-                    } else if selected != 0 {
-                        Text("Volume is controlled by this device.").font(.system(size: 11)).foregroundStyle(muted)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .padding(11)
-                .dynamicNotchCard()
-            }
         .task {
             while !Task.isCancelled {
-                reload()
+                let next = SystemStats.read()
+                if let previous = stats.cpuTicks { cpu = next.cpuTicks?.usage(since: previous) }
+                if let previous = stats.network { network = next.network?.speed(since: previous) }
+                stats = next
                 do { try await Task.sleep(for: .seconds(2)) }
-                catch { break }
+                catch { return }
             }
         }
     }
 
-    private func reload() {
-        let next = SystemStats.read()
-        if let previous = stats.cpuTicks { cpu = next.cpuTicks?.usage(since: previous) }
-        if let previous = stats.network { network = next.network?.speed(since: previous) }
-        stats = next
-        devices = AudioSettings.outputs()
-        selected = AudioSettings.currentOutput()
-        if !adjustingVolume { volume = AudioSettings.volume(on: selected) }
+    private func measure(_ name: String, symbol: String, percent: Int, color: Color) -> some View {
+        VStack(spacing: 4) {
+            metric(name, value: "\(percent)%", icon: symbol)
+                .accessibilityHidden(true)
+            GeometryReader { geometry in
+                Capsule().fill(.white.opacity(0.10))
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(color)
+                            .frame(width: geometry.size.width * Double(max(0, min(100, percent))) / 100)
+                    }
+            }
+            .frame(height: 4)
+            .accessibilityLabel(name)
+            .accessibilityValue("\(percent) percent")
+        }
     }
 
-    private func selectOutput(_ device: AudioDeviceID) {
-        AudioSettings.select(device)
-        reload()
-    }
-
-    private func changeVolume(_ value: Double) {
-        volume = value
-        AudioSettings.setVolume(value, on: selected)
+    private func shortcut(_ name: String, symbol: String, detail: NotchDetail) -> some View {
+        Button { open(detail) } label: {
+            Label(name, systemImage: symbol)
+                .font(NotchDesign.caption)
+                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                .padding(.horizontal, 10)
+                .notchGlass(in: Capsule(), interactive: true)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(NotchButtonStyle(radius: 16))
     }
 
     private func metric(_ name: String, value: String, icon: String) -> some View {
         HStack {
-            Label(name, systemImage: icon).foregroundStyle(muted)
+            Label(name, systemImage: icon).foregroundStyle(.secondary)
             Spacer()
-            Text(value).monospacedDigit()
+            Text(value).font(NotchDesign.reading)
         }
-        .font(.system(size: 11, weight: .medium))
+        .font(NotchDesign.caption)
     }
 
     private func bytes(_ size: Int64) -> String {

@@ -95,6 +95,7 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
     private var mediaGesture = CompactMediaGesture()
     private var suppressHoverForSwipe = false
     private var openedFromMenu = false
+    private var navigationGraceUntil: TimeInterval = 0
 
     override convenience init() {
         self.init(state: DynamicNotchState(), pointerLocation: { NSEvent.mouseLocation })
@@ -125,8 +126,11 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
             guard let self, self.state.expanded, !self.menuTracking, NSApp.modalWindow == nil,
                   NotchInteraction.flag("Notch.dismissEscape", in: self.defaults),
                   self.panel?.attachedSheet == nil else { return false }
-            if self.state.homeDetail != nil { self.navigate(to: .home) }
-            else { self.setExpanded(false, suppressUntilExit: true) }
+            if self.state.goBack() {
+                self.keepOpenDuringNavigation()
+            } else {
+                self.setExpanded(false, suppressUntilExit: true)
+            }
             return true
         }
         panel.compactClick = { [weak self] point in self?.activateCompact(at: point) == true }
@@ -291,8 +295,12 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
 
     private func navigate(to page: NotchPage) {
         state.showPage(page)
+        keepOpenDuringNavigation()
+    }
+
+    private func keepOpenDuringNavigation() {
         // A control on the old surface can end up outside the smaller destination as it moves.
-        openedFromMenu = true
+        navigationGraceUntil = ProcessInfo.processInfo.systemUptime + NotchMotion.navigationPointerGrace
         hover.reset(suppressUntilExit: false)
         updatePresentation()
     }
@@ -321,7 +329,7 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         // Keep the compact panel eligible for a click even before the next pointer sample.
         panel.ignoresMouseEvents = false
         state.media.setNotchVisible(open)
-        if !open { openedFromMenu = false }
+        if !open { openedFromMenu = false; navigationGraceUntil = 0 }
         updatePresentation()
         if open {
             panel.ignoresMouseEvents = false
@@ -348,6 +356,11 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         guard let layout = activeLayout, let panel, let screen, state.advanced.options.enabled else { return }
         let nextPresentation = state.presentation
         let kind = NotchMotion.transition(from: lastPresentation, to: nextPresentation)
+        if lastPresentation != nextPresentation,
+           kind == .detailEnter || kind == .detailReturn {
+            navigationGraceUntil = ProcessInfo.processInfo.systemUptime + NotchMotion.navigationPointerGrace
+            hover.reset(suppressUntilExit: false)
+        }
         lastPresentation = nextPresentation
         let target = state.frame(in: layout)
         guard target != resize?.target, target != panel.frame || resize != nil else { return }
@@ -445,6 +458,7 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         let onCap = onBaseCap || (!state.expanded && (state.hoverAcknowledged || state.compactMediaPreview) &&
             containsPointer(point, in: panel.frame, layout: layout, hover: true))
         let overPanel = state.expanded && containsPointer(point, in: panel.frame, layout: layout, hover: true)
+        if state.expanded && !overPanel && now < navigationGraceUntil { return }
         if openedFromMenu {
             let destination = state.frame(in: layout)
             guard containsPointer(point, in: destination, layout: layout, hover: true) else { return }

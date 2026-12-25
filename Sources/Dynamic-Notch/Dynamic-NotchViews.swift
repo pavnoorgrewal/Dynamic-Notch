@@ -2,22 +2,12 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-enum NotchDesign {
-    static let panel = Color(red: 0.047, green: 0.047, blue: 0.055)
-    static let card = Color(red: 0.10, green: 0.10, blue: 0.115).opacity(0.72)
-    static let cardRadius: CGFloat = 15
-    static let inset: CGFloat = 14
-    static let widgetSpacing: CGFloat = 8
-    static let routeMotion = NotchMotion.route
-    static let selection = NotchMotion.selection
-}
-
 let ink = NotchDesign.panel
 let raised = Color.white.opacity(0.10)
 let line = Color.white.opacity(0.12)
 let paper = Color(red: 0.96, green: 0.96, blue: 0.97)
 let muted = Color(red: 0.65, green: 0.65, blue: 0.68)
-let peach = Color(red: 1, green: 0.74, blue: 0.48)
+let peach = Color(nsColor: .systemOrange)
 let accent = Color(red: 0.69, green: 0.80, blue: 1)
 
 struct DynamicNotchRoot: View {
@@ -43,11 +33,9 @@ struct DynamicNotchRoot: View {
     @State private var retainPreviewRow = false
     private struct DropPreview {
         let wasExpanded: Bool
-        let page: NotchPage
-        let detail: DashboardWidget?
+        let route: NotchRoute
     }
     private var animationReduced: Bool { reduceMotion || state.experience.reduceMotion }
-    private var destinationID: String { state.homeDetail?.rawValue ?? (state.page == .home ? "Home" : "Drop Box") }
 
     var body: some View {
         GeometryReader { geometry in
@@ -59,15 +47,17 @@ struct DynamicNotchRoot: View {
                                        radius: layout.radius, expansion: chrome.reveal)
             let dropBoxHeaderInCap = state.expanded && state.page == .dropBox &&
                 dropBoxHasCapClearance(width: target.width, cameraWidth: layout.notchWidth ?? 0)
-            let top = layout.capHeight + ((state.homeDetail != nil || dropBoxHeaderInCap) ? 0 : isHome ? 3 : 4)
+            let top = layout.capHeight + ((state.detail != nil || dropBoxHeaderInCap) ? 0 : isHome ? 3 : 4)
             let content = CGSize(width: max(1, target.width - 2 * contentInset),
                                  height: max(1, target.height - top - NotchChrome.dockReserve - (dropBoxHeaderInCap ? 4 : 7)))
             let scale = chrome.contentFit(size: content, inset: contentInset, top: top, bottom: dropBoxHeaderInCap ? 4 : 7)
             // AppKit text and scroll views need an invertible transform even while hidden.
             let visibleScale = animationReduced ? 1 : max(0.05, scale)
-            let canInteract = state.expanded && chrome.contentReveal > 0.75 && scale > 0.81
             let trayIsReceiving = state.expanded && state.page == .dropBox && chrome.contentReveal > 0.20
             let dock = chrome.dock(width: NotchDock.width)
+            let contentReveal = animationReduced || state.detail == nil ? chrome.contentReveal
+                : chrome.contentReveal * NotchChrome.ease((scale - 0.65) / 0.31)
+            let canInteract = state.expanded && contentReveal > 0.40 && scale > 0.62
 
             ZStack(alignment: .top) {
                 ZStack(alignment: .top) {
@@ -76,15 +66,15 @@ struct DynamicNotchRoot: View {
                         ZStack(alignment: .top) {
                             panelContent
                                 .frame(width: content.width, height: content.height, alignment: .top)
-                                .id(destinationID)
-                                .transition(.opacity)
+                                .id(state.route)
+                                .transition(animationReduced ? .identity : NotchMotion.detailContent)
                         }
                         .frame(width: content.width, height: content.height, alignment: .top)
                         .scaleEffect(visibleScale, anchor: .top)
                         .position(x: chrome.surface.midX, y: top + content.height / 2)
-                        .animation(animationReduced ? nil : (state.homeDetail != nil ? NotchMotion.calendarRoute : NotchMotion.route),
-                                   value: destinationID)
-                        .opacity(chrome.contentReveal)
+                        .animation(animationReduced ? nil : (state.detail != nil ? NotchMotion.calendarRoute : NotchMotion.route),
+                                   value: state.route)
+                        .opacity(contentReveal)
                         .allowsHitTesting(canInteract || trayIsReceiving)
                         .accessibilityHidden(!canInteract)
                     }
@@ -97,7 +87,7 @@ struct DynamicNotchRoot: View {
                     NotchDock(state: state, navigate: showPage)
                         .position(x: dock.midX, y: dock.midY)
                         .opacity(chrome.dockReveal)
-                        .allowsHitTesting(state.expanded && chrome.dockReveal > 0.45)
+                        .allowsHitTesting(state.expanded && chrome.dockReveal > 0.40)
                         .accessibilityHidden(!state.expanded || chrome.dockReveal < 0.45)
                 }
                 let capHeight = min(geometry.size.height, state.expanded ? layout.capHeight : layout.compactSize.height)
@@ -114,7 +104,7 @@ struct DynamicNotchRoot: View {
                     IconAction("Settings", icon: "gearshape", diameter: 22, action: settings)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                         .padding(.top, 4).padding(.trailing, 14)
-                        .opacity(chrome.contentReveal)
+                        .opacity(contentReveal)
                         .allowsHitTesting(canInteract)
                         .accessibilityHidden(!canInteract)
                 }
@@ -125,9 +115,10 @@ struct DynamicNotchRoot: View {
         .preferredColorScheme(.dark)
         .foregroundStyle(paper)
         .environment(\.reduceNotchMotion, state.experience.reduceMotion)
+        .environment(\.notchGlassEnabled, state.experience.glass && !state.classicAppearance)
         .environment(\.notchIsClosing, !state.expanded)
         .onExitCommand {
-            if NotchInteraction.flag("Notch.dismissEscape", in: state.defaults) { close() }
+            if NotchInteraction.flag("Notch.dismissEscape", in: state.defaults), !state.goBack() { close() }
         }
         .task(id: state.compactMediaPreview) {
             if state.compactMediaPreview {
@@ -151,8 +142,7 @@ struct DynamicNotchRoot: View {
             do { try await Task.sleep(for: .milliseconds(290)) } catch { return }
             guard let preview = dropPreview, state.page == .dropBox else { return }
             dropPreview = nil
-            state.showPage(preview.page)
-            if let detail = preview.detail { state.showCalendarDetail(detail) }
+            state.restoreRoute(preview.route)
             if !preview.wasExpanded { close() }
         }
     }
@@ -164,7 +154,7 @@ struct DynamicNotchRoot: View {
 
     private var liveCapWidth: CGFloat { layout.compactSize(for: state.compactActivity, longTimer: state.compactTimerLong).width }
 
-    private var isHome: Bool { state.page == .home && state.homeDetail == nil }
+    private var isHome: Bool { state.page == .home && state.detail == nil }
     private var contentInset: CGFloat {
         if isHome { return layout.notchWidth == nil ? 12 : 13 }
         return NotchDesign.inset + (layout.notchWidth == nil ? 0 : 2)
@@ -185,7 +175,11 @@ struct DynamicNotchRoot: View {
             } else {
                 ZStack {
                     if state.experience.glass {
-                        NotchMaterial(silhouette: shape, strength: amount, light: light)
+                        if #available(macOS 26, *) {
+                            Color.clear.glassEffect(.regular.tint(tint.opacity(0.32)), in: shape)
+                        } else {
+                            NotchMaterial(silhouette: shape, strength: amount, light: light)
+                        }
                     }
                     LinearGradient(stops: [
                         .init(color: .black, location: 0),
@@ -258,7 +252,7 @@ struct DynamicNotchRoot: View {
                 return
             }
             if dropPreview == nil && (!state.expanded || state.page != .dropBox) {
-                dropPreview = DropPreview(wasExpanded: state.expanded, page: state.page, detail: state.homeDetail)
+                dropPreview = DropPreview(wasExpanded: state.expanded, route: state.route)
             }
             state.showPage(.dropBox)
             open()
@@ -446,9 +440,8 @@ struct DynamicNotchRoot: View {
     @ViewBuilder private var panelContent: some View {
         switch state.page {
         case .home:
-            if state.homeDetail != nil {
-                AgendaView(agenda: state.agenda, title: "Calendar",
-                           goBack: { showPage(.home) })
+            if let detail = state.detail {
+                NotchDetailView(state: state, detail: detail)
             } else {
                 HomeView(state: state, edit: editDashboard, settings: settings)
             }
@@ -489,9 +482,9 @@ struct NotchDock: View {
     var body: some View {
         Group {
             if #available(macOS 26, *), !opaque, state.experience.glass {
-                buttons
-                    .background(.black.opacity(0.12), in: Capsule())
-                    .glassEffect(.regular.tint(.black.opacity(0.27)), in: .capsule)
+                GlassEffectContainer(spacing: 0) {
+                    buttons.glassEffect(.regular.tint(.black.opacity(0.27)), in: .capsule)
+                }
             } else {
                 buttons
                     .background(.black.opacity(opaque ? 1 : 0.75), in: Capsule())
@@ -521,8 +514,14 @@ struct NotchDock: View {
                         .frame(width: 35, height: 23)
                         .background {
                             if active {
-                                Capsule().fill(.white.opacity(0.14))
-                                    .matchedGeometryEffect(id: "selection", in: selection)
+                                if #available(macOS 26, *), !opaque, state.experience.glass {
+                                    Color.clear
+                                        .glassEffect(.clear.tint(.white.opacity(0.16)), in: .capsule)
+                                        .glassEffectID("selection", in: selection)
+                                } else {
+                                    Capsule().fill(.white.opacity(0.14))
+                                        .matchedGeometryEffect(id: "selection", in: selection)
+                                }
                             }
                         }
                         .contentShape(Capsule())
@@ -756,9 +755,9 @@ struct IconAction: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 11, weight: .semibold))
+                .font(NotchDesign.symbol)
                 .frame(width: diameter, height: diameter)
-                .background(.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 7))
+                .notchGlass(in: Circle(), tint: .black.opacity(0.20), interactive: true)
                 .contentShape(Rectangle())
         }
         .buttonStyle(NotchButtonStyle())

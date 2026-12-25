@@ -191,55 +191,15 @@ private final class ShelfPreview {
 
 struct AgendaView: View {
     @ObservedObject var agenda: AgendaStore
-    var title = "Agenda"
-    var goBack: () -> Void = {}
-    @State private var composing: Bool
-    @State private var details: AgendaEvent?
+    let goBack: () -> Void
+    let openComposer: () -> Void
+    let openEvent: (String) -> Void
     @Environment(\.notchMotionReduced) private var reduceMotion
 
-    init(agenda: AgendaStore, title: String = "Agenda", goBack: @escaping () -> Void = {}) {
-        self.agenda = agenda
-        self.title = title
-        self.goBack = goBack
-        _composing = State(initialValue: agenda.wantsComposer && agenda.connected)
-    }
-
     var body: some View {
-        Group {
-            if composing {
-                CalendarEventComposer(
-                    agenda: agenda,
-                    cancel: {
-                        withAnimation(reduceMotion ? nil : NotchMotion.selection) {
-                            composing = false
-                        }
-                    },
-                    saved: {
-                        withAnimation(reduceMotion ? nil : NotchMotion.selection) {
-                            composing = false
-                        }
-                    }
-                )
-                .transition(.opacity)
-            } else {
-                twoColumnContent
-                    .transition(.opacity)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.top, 2)
-        .animation(reduceMotion ? nil : NotchMotion.selection, value: composing)
-        .onAppear { consumeComposerRequest() }
-        .onChange(of: agenda.wantsComposer) { _, _ in consumeComposerRequest() }
-    }
-
-    private func consumeComposerRequest() {
-        guard agenda.wantsComposer else { return }
-        DispatchQueue.main.async {
-            guard agenda.wantsComposer else { return }
-            agenda.wantsComposer = false
-            if agenda.connected { composing = true }
-        }
+        twoColumnContent
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.top, 2)
     }
 
     private var viewingTodayMonth: Bool {
@@ -260,11 +220,7 @@ struct AgendaView: View {
                         showBack: true,
                         onBack: goBack,
                         showAdd: agenda.connected,
-                        onAdd: {
-                            withAnimation(reduceMotion ? nil : NotchMotion.calendarRoute) {
-                                composing = true
-                            }
-                        }
+                        onAdd: openComposer
                     ) {
                         if agenda.connected && agenda.calendars.count > 1 {
                             calendarFilterMenu
@@ -428,19 +384,8 @@ struct AgendaView: View {
                             displayDay: agenda.date,
                             useCalendarColors: agenda.useCalendarColors,
                             showTimes: agenda.showEventTimes,
-                            onTap: { details = event }
+                            onTap: { openEvent(event.id) }
                         )
-                        .notchContext(isPresented: Binding(
-                            get: { details?.id == event.id },
-                            set: { if !$0 { details = nil } }
-                        ), tint: CalendarStyle.swatchColor(for: event.color), padding: 0) {
-                            CalendarEventDetailPopover(
-                                event: event,
-                                displayDay: agenda.date,
-                                useCalendarColors: agenda.useCalendarColors,
-                                onOpenCalendar: agenda.openCalendar
-                            )
-                        }
                         .transition(.opacity.combined(with: .offset(y: 3)))
                     }
                 }

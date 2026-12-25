@@ -769,7 +769,7 @@ struct NotchWeatherView: View {
                 Image(systemName: "location.fill")
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(store.current?.condition.primaryColor ?? Color.white.opacity(0.65))
-                Text(store.city?.name ?? "Weather")
+                Text(store.city?.name ?? "Choose location")
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
                 if store.isShowingCachedData {

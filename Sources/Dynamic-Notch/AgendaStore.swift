@@ -161,7 +161,6 @@ final class AgendaStore: ObservableObject {
     @Published private(set) var loadFailed = false
     @Published private(set) var requesting = false
     @Published private(set) var isLoading = false
-    @Published var wantsComposer = false
     @Published private(set) var calendars: [AgendaCalendar] = []
     @Published private(set) var eventDays: Set<Date> = []
     @Published private(set) var systemDefaultCalendarID: String?

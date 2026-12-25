@@ -90,7 +90,7 @@ struct ClipboardPanel: View {
                     }
                 }
                 .padding(.horizontal, 8).frame(height: 23)
-                .background(.white.opacity(0.075), in: RoundedRectangle(cornerRadius: 8))
+                .notchGlass(in: Capsule(), tint: .teal.opacity(0.10))
 
                 Toggle("Capture", isOn: $store.capture).toggleStyle(.switch).controlSize(.small)
                     .font(.system(size: 10, weight: .medium))

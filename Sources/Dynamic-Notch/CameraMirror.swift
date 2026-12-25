@@ -362,7 +362,7 @@ struct CameraMirror: View {
             // Status badge on left.
             HStack(spacing: 5) {
                 Circle()
-                    .fill(mirror.running && !mirror.interrupted ? Color(red: 0.22, green: 0.88, blue: 0.44) : Color.white.opacity(0.38))
+                    .fill(mirror.running && !mirror.interrupted ? Color(nsColor: .systemGreen) : Color.white.opacity(0.38))
                     .frame(width: 6, height: 6)
                 Text(mirror.running && !mirror.interrupted ? "Live" : "Camera")
                     .font(.system(size: 10, weight: .semibold))
@@ -370,8 +370,7 @@ struct CameraMirror: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(.black.opacity(0.50), in: Capsule())
-            .overlay { Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5) }
+            .notchGlass(in: Capsule(), tint: .black.opacity(0.35))
 
             Spacer(minLength: 6)
 
@@ -425,8 +424,7 @@ struct CameraMirror: View {
                     }
                 }
                 .padding(2.5)
-                .background(.black.opacity(0.50), in: Capsule())
-                .overlay { Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5) }
+                .notchGlass(in: Capsule(), tint: .black.opacity(0.35))
             }
 
             Button {
@@ -437,8 +435,7 @@ struct CameraMirror: View {
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.88))
                     .frame(width: 24, height: 24)
-                    .background(.black.opacity(0.50), in: Circle())
-                    .overlay { Circle().strokeBorder(.white.opacity(0.14), lineWidth: 0.5) }
+                    .notchGlass(in: Circle(), tint: .black.opacity(0.35), interactive: true)
             }
             .buttonStyle(.plain)
             .help("Close camera mirror")

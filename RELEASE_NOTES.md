@@ -1,3 +1,11 @@
+# Dynamic Notch 5.5.0
+
+- Widget details open in the notch. Back and Escape step out of contextual views. The dock keeps two destinations, Home and Drop Box.
+- Native Liquid Glass now appears on the expanded shell, navigation and contextual controls on macOS 26 and later. Earlier systems use system materials, with solid surfaces for accessibility preferences.
+- Sound Output integrates live device selection and inline volume with track context. The widget still opens the source player from Home artwork.
+- Calendar event details and the event editor share Calendar’s geometry. Weather, Camera, Timer, Clipboard, Notes, System Monitor, Stay Awake, Reminders and Workspace all use the same panel.
+- The frame spring keeps its top and center anchors across interrupted routes. The normal compact surface stays black and hardware-height.
+
 # Dynamic Notch 5.4.0
 
 - Removed the standalone **Agents**, **Shortcuts**, and **Tools** widgets (including `agent-status.py` and `ShortcutsView.swift`). Existing saved layouts migrate cleanly without resetting Home or removing keyboard shortcuts.

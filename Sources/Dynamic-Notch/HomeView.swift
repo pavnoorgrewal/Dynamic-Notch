@@ -5,7 +5,6 @@ struct HomeView: View {
     @ObservedObject var state: DynamicNotchState
     let edit: () -> Void
     var settings: () -> Void = {}
-    @State private var showsWorkspace = false
 
     var body: some View {
         HomeComposition(state: state, layout: state.homePresentationLayout)
@@ -21,13 +20,10 @@ struct HomeView: View {
                     }
                 }
                 Button("Edit Home…", action: edit)
-                if state.workspaceEnabled { Button("Workspace") { showsWorkspace = true } }
+                if state.workspaceEnabled { Button("Workspace") { state.showDetail(.workspace) } }
                 Divider()
                 Button("Settings…", action: settings)
             }
-        .notchContext(isPresented: $showsWorkspace, padding: 10) {
-            WorkspaceView(store: state.workspace).frame(width: 450, height: 245)
-        }
         .onChange(of: state.homeLayout.contains(.reminders), initial: true) { _, visible in
             state.reminders.setVisible(visible, from: .home)
         }
@@ -105,7 +101,6 @@ private struct HomeTileView: View {
     @ObservedObject var state: DynamicNotchState
     let tile: HomeLayout.Tile
     let interactive: Bool
-    @State private var showsControls = false
 
     var body: some View {
         Group {
@@ -115,16 +110,14 @@ private struct HomeTileView: View {
                 switch tile.widget {
                 case .media: HomeNowPlaying(media: state.media,
                                             artworkTint: state.advanced.options.artworkTint,
-                                            baseTint: state.experience.accentColor)
-                case .agenda, .month: HomeCalendar(agenda: state.agenda, wide: tile.size == .wide, open: open)
+                                            baseTint: state.experience.accentColor, openDetail: state.showDetail)
+                case .agenda, .month: HomeCalendar(agenda: state.agenda, wide: tile.size == .wide, open: open, openComposer: { state.showDetail(.newEvent) })
                 case .focus, .timer: timer
                 case .weather: HomeWeather(weather: state.weather, open: open)
                 case .notes: HomeNotes(workspace: state.workspace, open: open)
                 case .reminders: HomeReminders(store: state.reminders, open: open)
                 case .system: HomeSystem(open: open)
                 case .clipboard: HomeClipboard(workspace: state.workspace, open: open)
-                case .camera where showsControls && tile.size == .wide:
-                    CameraMirror(expanded: state.expanded, dismiss: { showsControls = false })
                 case .camera: HomeCamera(open: open)
                 case .awake: HomeAwake(store: state.awake, open: open)
                 default: shortcut(compact: false)
@@ -132,67 +125,15 @@ private struct HomeTileView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .notchContext(isPresented: Binding(
-            get: { showsControls && state.expanded && !(tile.widget == .camera && tile.size == .wide) },
-            set: { showsControls = $0 }),
-            tint: contextTint,
-            padding: contextPadding) {
-                widgetControls
-        }
-        .onChange(of: state.expanded) { _, open in
-            if !open { showsControls = false }
-        }
     }
 
     private func open() {
         guard interactive else { return }
         switch tile.widget {
         case .media: state.media.openPlayer()
-        case .agenda, .month: state.showCalendarDetail(tile.widget)
         case .shelf: state.showPage(.dropBox)
-        default: showsControls = true
-        }
-    }
-
-    private var contextTint: Color {
-        switch tile.widget {
-        case .weather: state.weather.current?.condition.surfaceTint ?? Color(red: 0.36, green: 0.56, blue: 0.86)
-        case .camera: Color(red: 0.52, green: 0.42, blue: 0.90)
-        case .timer, .focus: FocusMode.timerTint.opacity(0.45)
-        case .awake: peach.opacity(0.45)
-        default: .clear
-        }
-    }
-
-    private var contextPadding: CGFloat {
-        switch tile.widget {
-        case .camera: 8
-        case .weather: 14
-        default: 12
-        }
-    }
-
-    @ViewBuilder private var widgetControls: some View {
-        switch tile.widget {
-        case .timer, .focus:
-            FocusTimerView(state: state, size: .wide, prominent: true)
-                .frame(width: 270)
-        case .camera:
-            CameraMirror(expanded: showsControls && state.expanded, dismiss: { showsControls = false })
-                .frame(width: 316, height: 206)
-        case .clipboard:
-            ClipboardPanel(store: state.workspace).frame(width: 420, height: 210)
-        case .notes:
-            QuickNotes(store: state.workspace).frame(width: 330, height: 190)
-        case .weather:
-            NotchWeatherView(store: state.weather).frame(width: 332)
-        case .system:
-            SystemView(weather: state.weather, expanded: showsControls).frame(width: 390, height: 230)
-        case .awake:
-            StayAwakeView(store: state.awake).frame(width: 260, height: 125)
-        case .reminders:
-            RemindersPanel(store: state.reminders).frame(width: 350, height: 210)
-        case .media, .agenda, .month, .shelf, .agents, .tools, .shortcuts: EmptyView()
+        default:
+            if let detail = NotchDetail(widget: tile.widget) { state.showDetail(detail) }
         }
     }
 
@@ -305,6 +246,7 @@ private struct HomeCalendar: View {
     @ObservedObject var agenda: AgendaStore
     let wide: Bool
     let open: () -> Void
+    let openComposer: () -> Void
     @Environment(\.notchMotionReduced) private var reduceMotion
 
     private var showsSelectedDay: Bool { !agenda.today }
@@ -321,10 +263,7 @@ private struct HomeCalendar: View {
                     compact: true,
                     onDateTap: open,
                     showAdd: agenda.connected,
-                    onAdd: {
-                        agenda.wantsComposer = true
-                        open()
-                    }
+                    onAdd: openComposer
                 ) {
                     CalendarCircleButton(
                         title: "Expand Calendar",

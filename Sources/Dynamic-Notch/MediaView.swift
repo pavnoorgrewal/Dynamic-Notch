@@ -182,11 +182,10 @@ struct HomeNowPlaying: View {
     @ObservedObject var media: MediaStore
     let artworkTint: Bool
     var baseTint = accent
+    let openDetail: (NotchDetail) -> Void
     @AppStorage("Notch.mediaArtwork") private var showsArtwork = true
     @AppStorage("Notch.mediaIndicator") private var showsIndicator = true
     @State private var seekDraft: Double?
-    @State private var showOutput = false
-    @State private var showRecent = false
     @Environment(\.notchIsClosing) private var isClosing
 
     private var tint: Color { artworkTint ? media.artworkAccent.map(Color.init(nsColor:)) ?? baseTint : baseTint }
@@ -254,10 +253,9 @@ struct HomeNowPlaying: View {
                         if media.supports(.next) {
                             NotchTransportButton("Next track", symbol: "forward.fill") { media.send(.next) }
                         }
-                        NotchTransportButton("Sound Output", symbol: "speaker.wave.2") { showOutput.toggle() }
-                            .notchContext(isPresented: $showOutput, padding: 0) {
-                                SoundOutputView()
-                            }
+                        NotchTransportButton("Sound Output", symbol: "speaker.wave.2") {
+                            openDetail(.soundOutput)
+                        }
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -274,9 +272,7 @@ struct HomeNowPlaying: View {
             }
         }
         .onChange(of: media.track?.id) { _, _ in seekDraft = nil }
-        .notchContext(isPresented: $showRecent, padding: 0) {
-            RecentTracksView(media: media)
-        }
+
     }
 
     @ViewBuilder private var playbackMenu: some View {
@@ -288,7 +284,7 @@ struct HomeNowPlaying: View {
             Toggle("Favorite track", isOn: Binding(get: { options.favorite }, set: media.setMusicFavorite))
             Divider()
         }
-        Button("Recent Tracks") { showRecent = true }
+        Button("Recent Tracks") { openDetail(.recentTracks) }
     }
 
     private func time(_ seconds: Double) -> String {
@@ -297,7 +293,7 @@ struct HomeNowPlaying: View {
     }
 }
 
-private struct ScrollingTrackTitle: View {
+struct ScrollingTrackTitle: View {
     let title: String
     @State private var start = Date.now
     @Environment(\.notchMotionReduced) private var reduceMotion
@@ -335,14 +331,13 @@ private struct ScrollingTrackTitle: View {
     }
 }
 
-private struct RecentTracksView: View {
+struct RecentTracksView: View {
     @ObservedObject var media: MediaStore
     @State private var confirmClear = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Recent Tracks").font(.headline)
                 Spacer()
                 if !media.history.isEmpty {
                     Button("Clear…") { confirmClear = true }.buttonStyle(.borderless)
@@ -367,10 +362,10 @@ private struct RecentTracksView: View {
                         }
                     }
                 }
-                .frame(height: min(CGFloat(media.history.count) * 34, 186))
+
             }
         }
-        .padding(12).frame(width: 280)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .confirmationDialog("Clear recently played tracks?", isPresented: $confirmClear) {
             Button("Clear history", role: .destructive, action: media.clearHistory)
         }
