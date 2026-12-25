@@ -1,76 +1,96 @@
-# Dynamic Notch
+<p align="center">
+  <img src="Assets/Dynamic%20Notch%20Icon.png" width="108" height="108" alt="Dynamic Notch app icon">
+</p>
 
-**A native macOS notch utility that brings media, Calendar, Drop Box, timers, and everyday tools to the top of your display.**
+<h1 align="center">Dynamic Notch</h1>
 
-Built with SwiftUI, AppKit, and EventKit for macOS 14+ (Apple silicon & Intel). Supports native Liquid Glass on macOS 26+ and creates a virtual island on displays without a camera notch.
+<p align="center"><strong>A Dynamic Island–inspired workspace for the Mac.</strong></p>
 
-> Version **5.4.0** · See [RELEASE_NOTES.md](RELEASE_NOTES.md) for what changed.
+<p align="center">See what’s playing, check your calendar, start a timer, or drop a file into reach. Everything opens from the space around your camera.</p>
 
----
+<p align="center">
+  <strong>v5.5.0</strong> · macOS 14+ · Apple silicon and Intel<br>
+  <a href="#watch-it-work">Watch the demo</a> · <a href="#features">Explore features</a> · <a href="#build-and-run">Build the app</a> · <a href="RELEASE_NOTES.md">Release notes</a>
+</p>
 
-## Highlights
+## Watch it work
 
-- **Two focused pages** — switch cleanly between **Home** and **Drop Box** via the floating dock. **Settings** opens in its own native macOS window (`⌘,`).
-- **Fluid, Dynamic Island-inspired motion** — synchronized AppKit frame springs and SwiftUI transitions that stay interruptible, reversible, and respectful of Reduce Motion.
-- **Native glass material** — stays pure black around the camera housing and fades into a translucent surface below (or **Solid Black** if preferred).
-- **Hardware-aware** — anchors to the physical notch on MacBooks and keeps compact live activities matched to the camera height.
+[![Dynamic Notch expands from compact Now Playing into Home, then opens Sound Output inside the notch.](docs/media/notch-in-motion.gif)](docs/media/dynamic-notch-walkthrough.mp4)
 
----
+[Watch the full walkthrough](docs/media/dynamic-notch-walkthrough.mp4) · [Open the MP4 directly](https://raw.githubusercontent.com/pavnoorgrewal/Dynamic-Notch/main/docs/media/dynamic-notch-walkthrough.mp4)
+
+The silent demo was recorded from the running app on a MacBook. It uses sample media, calendar events, and files.
+
+## From camera notch to workspace
+
+| State | What you can do |
+| --- | --- |
+| **Compact** | Glance at album artwork, a playback indicator, a running timer, or an upcoming meeting. On a notched Mac, the compact surface matches the camera housing’s height. A virtual island is available on other displays. |
+| **Hover** | Move onto the notch for a small expansion. Hover over album artwork to reveal the track and artist while keeping the wider silhouette. |
+| **Home** | Click to open your widget layout. Choose Compact, Productivity, or Minimal, or arrange and resize widgets in the Home editor. Automatic hover opening is also configurable. |
+| **Widget detail** | Open Calendar, Camera, Sound Output, or another widget from Home. The same panel changes size to fit the content. Back and Escape return through the current context. |
+| **Drop Box** | Choose the tray icon in the dock or bring a file over the notch. Stash it, preview it, or drag it back out when you need it. |
+
+Home and Drop Box are the dock’s two destinations. The gear opens a separate native Settings window, where you can adjust startup behavior, display placement, animations, live activities, and widget settings.
 
 ## Features
 
-| Feature | What it does |
+### Now Playing and Sound Output
+
+See artwork, title, and artist with playback controls, a seek bar, and elapsed time for supported sources. Click the artwork or title to return to the app or browser tab playing it. Use the speaker button to switch among available audio outputs and adjust volume or mute where the output supports it. Two-finger swipes over the compact notch can move between tracks on supported players.
+
+| Source | Setup |
 | --- | --- |
-| **Now Playing** | Automatically tracks supported desktop players and authorized browser tabs right on Home. Includes scrubbing, source navigation, and inline **Sound Output** switching with volume and mute. |
-| **Unified Calendar** | Combines your agenda and monthly grid into one widget using real Apple Calendar colors (`EKCalendar.cgColor`). Click any date to browse, add events (timed or all-day), or filter calendars. |
-| **Drop Box** | Drag files or links over the notch to stash references, preview with Quick Look, share, or drag them back out. Removing items never deletes the original files. |
-| **Timer & Stay Awake** | Borderless minute ruler with instant digit updates, saved durations, repeat mode, named timers, and preset/indefinite Stay Awake controls. |
-| **Customizable Home** | Choose **Compact**, **Productivity**, **Minimal**, or build your own layouts in the visual editor. Extra widgets live in **Settings → Widgets** (Weather, Notes, Reminders, Clipboard, Camera, System Monitor, Stay Awake). |
-| **Compact Activities** | Shows album artwork with hover metadata preview, two-finger track swipes, active timer countdowns, upcoming meetings, and battery notices. |
+| **Apple Music, Spotify, VLC** | Open the desktop player. Allow macOS Automation access when prompted. |
+| **Chrome, Edge, Firefox** | In **Settings → Now Playing**, enable the browser extension bridge and run the setup action for your browser. Load the bundled extension to connect YouTube and YouTube Music. Reload an existing extension after an app update so tab navigation uses the current version. |
+| **Safari** | In **Settings → Now Playing**, opt in to YouTube and YouTube Music detection. It requires Safari Automation permission and Safari’s **Allow JavaScript from Apple Events** setting. |
 
----
+### Calendar and timers
 
-## Build & Run
+- **Calendar** brings the agenda and month view together. Browse dates, filter calendars, and create timed or all-day events in a writable calendar once connected. Event colors come from Calendar.
+- **Timer** uses a horizontal minute ruler. Scroll to set the duration, then start, pause, resume, or reset. A running timer can stay visible in the compact notch. Named timers and completion feedback are available in Settings.
+- **Stay Awake** keeps the Mac awake for a preset or custom duration, or until you stop it.
 
-Requires **Xcode 26+** and matching command line tools.
+### Drop Box and everyday widgets
+
+- **Drop Box** temporarily holds file and link references. Quick Look, Finder, sharing, and drag-out are available from the shelf. Removing a reference preserves its original file.
+- **Weather** shows current conditions, feels-like temperature, highs and lows, and an hourly forecast for your selected city. Celsius and Fahrenheit are configurable.
+- **Clipboard and Notes** keep searchable clips and editable notes close at hand, with controls for clipboard capture and retention.
+- **Reminders, Camera, and System Monitor** bring your lists, an on-demand camera mirror, and system readings into the same notch interface.
+
+## How the island works
+
+Dynamic Notch is a SwiftUI and AppKit menu-bar application. It reads the display’s camera cutout and safe area, then anchors a borderless panel at the cutout’s top center. That panel is the same window for compact playback, Home, Drop Box, and widget details. It keeps a black camera band even when the expanded surface shows material behind it.
+
+One [navigation model](Sources/Dynamic-Notch/NotchNavigation.swift) describes Home, Drop Box, and nested widget routes. [Display geometry](Sources/Dynamic-Notch/NotchGeometry.swift) maps those routes and compact activities to frames. The [AppKit controller](Sources/Dynamic-Notch/Dynamic-NotchApp.swift) drives the frame spring with a display link and retargets it when a new interaction arrives. [SwiftUI](Sources/Dynamic-Notch/Dynamic-NotchViews.swift) coordinates the silhouette, dock, and content reveal as that frame moves.
+
+On macOS 26 and later, the expanded surface, dock, and selected controls use native Liquid Glass. Earlier macOS versions use system materials. The interface honors Reduce Motion, Reduce Transparency, and Increased Contrast, and includes a Solid Black appearance option. [Apple’s Liquid Glass documentation](https://developer.apple.com/documentation/swiftui/applying-liquid-glass-to-custom-views)
+
+## Build and run
+
+The app targets **macOS 14 or later**. Building requires **Xcode 26 or later** and matching command line tools.
 
 ```sh
 git clone https://github.com/pavnoorgrewal/Dynamic-Notch.git
 cd Dynamic-Notch
 swift test
-Scripts/build.sh --universal   # or Scripts/build.sh for current arch
+Scripts/build.sh --universal
+open "dist/Dynamic Notch.app"
 ```
 
-Open `dist/Dynamic Notch.app` (or unzip `dist/Dynamic-Notch-macOS.zip` to `/Applications`). The bundle uses identifier `local.cove.notch` and requires no private macOS frameworks.
+The build also produces `dist/Dynamic-Notch-macOS.zip`. Run `Scripts/build.sh` without `--universal` for a build for the current architecture. On launch, look for the menu-bar icon or click the notch to open Home. Use the gear or `⌘,` to open Settings.
 
----
+## Privacy and permissions
 
-## Media Support
+Clipboard history, notes, and Drop Box references are stored locally. Clipboard capture skips recognized concealed items and can exclude selected apps. The Chrome, Edge, and Firefox bridge passes playback reports through a user-owned local socket. Browser sessions are excluded from Recent Tracks.
 
-| Source | Status |
+Calendar, Reminders, Camera, Automation, and other macOS permissions apply to the features that use them. Camera starts when you open its preview and stops when you leave. Weather uses Open-Meteo for forecasts. Location lookup starts when you choose **Use current location**. [Open-Meteo](https://open-meteo.com/)
+
+## Project map
+
+| Directory | Contents |
 | --- | --- |
-| **Apple Music, Spotify, VLC** | Automatic discovery via macOS Automation (when running). |
-| **Chrome, Edge, Firefox** | YouTube & YouTube Music via the bundled extension. Set up in **Settings → Now Playing**. |
-| **Safari** | Opt-in YouTube & YouTube Music support via *Allow JavaScript from Apple Events*. |
-
-*Dynamic Notch intentionally avoids private MediaRemote frameworks and relies only on documented Automation and Web Media Session APIs.*
-
----
-
-## Privacy & Permissions
-
-Permissions (Automation, Calendar, Reminders, Camera, Microphone, Speech, Notifications) are requested **only when you use those features**.
-
-- Clipboard history, notes, reminders, bookmarks, and Drop Box references stay **local to your Mac**.
-- Concealed/transient clipboard entries and excluded apps are skipped automatically.
-- Browser extension messages stay inside a user-owned local Unix socket and never save to Recent Tracks.
-- **Weather** uses [Open-Meteo](https://open-meteo.com/) for personal, non-commercial use. Optional current-location lookup runs only when you click the location button.
-
----
-
-## Project Layout
-
-- `Sources/Dynamic-Notch/` — AppKit panel, springs, Home layouts, unified Calendar, media & Sound Output, Drop Box, widgets, and Settings.
-- `BrowserExtension/` — Chromium, Firefox, and Safari media readers plus native messaging launcher.
-- `Tests/Dynamic-NotchTests/` — Automated unit tests.
-- `Scripts/` — Build script (`build.sh`), icon generator (`MakeIcon.swift`), and entitlements.
+| [Sources/Dynamic-Notch](Sources/Dynamic-Notch) | Native panel, widget views, animation, settings, and app state |
+| [BrowserExtension](BrowserExtension) | Chromium and Firefox integration, shared YouTube reader, and native host launcher |
+| [Tests/Dynamic-NotchTests](Tests/Dynamic-NotchTests) | Geometry, navigation, playback, Calendar, Weather, Settings, and other regression tests |
+| [Scripts](Scripts) | Build, app icon, and optional Developer ID signing and notarization |
