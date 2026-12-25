@@ -10,7 +10,7 @@
 
 <p align="center">
   <strong>v5.5.0</strong> · macOS 14+ · Apple silicon and Intel<br>
-  <a href="#watch-it-work">Watch the demo</a> · <a href="#features">Explore features</a> · <a href="#build-and-run">Build the app</a> · <a href="RELEASE_NOTES.md">Release notes</a>
+  <a href="#watch-it-work"></a> · <a href="#features">Explore features</a> · <a href="#build-and-run">Build the app</a> · <a href="RELEASE_NOTES.md">Release notes</a>
 </p>
 
 ## From camera notch to workspace
