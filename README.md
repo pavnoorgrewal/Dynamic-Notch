@@ -17,7 +17,7 @@
 
 [![Dynamic Notch expands from compact Now Playing into Home, then opens Sound Output inside the notch.](docs/media/notch-in-motion.gif)](docs/media/dynamic-notch-walkthrough.mp4)
 
-[Watch the full walkthrough](docs/media/dynamic-notch-walkthrough.mp4) · [Open the MP4 directly](https://raw.githubusercontent.com/pavnoorgrewal/Dynamic-Notch/main/docs/media/dynamic-notch-walkthrough.mp4)
+[Walkthrough file on GitHub](docs/media/dynamic-notch-walkthrough.mp4) · [Download the full walkthrough (MP4)](https://raw.githubusercontent.com/pavnoorgrewal/Dynamic-Notch/main/docs/media/dynamic-notch-walkthrough.mp4)
 
 The silent demo was recorded from the running app on a MacBook. It uses sample media, calendar events, and files.
 
