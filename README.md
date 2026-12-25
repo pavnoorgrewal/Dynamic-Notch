@@ -13,14 +13,6 @@
   <a href="#watch-it-work">Watch the demo</a> · <a href="#features">Explore features</a> · <a href="#build-and-run">Build the app</a> · <a href="RELEASE_NOTES.md">Release notes</a>
 </p>
 
-## Watch it work
-
-[![Dynamic Notch expands from compact Now Playing into Home, then opens Sound Output inside the notch.](docs/media/notch-in-motion.gif)](docs/media/dynamic-notch-walkthrough.mp4)
-
-[Walkthrough file on GitHub](docs/media/dynamic-notch-walkthrough.mp4) · [Download the full walkthrough (MP4)](https://raw.githubusercontent.com/pavnoorgrewal/Dynamic-Notch/main/docs/media/dynamic-notch-walkthrough.mp4)
-
-The silent demo was recorded from the running app on a MacBook. It uses sample media, calendar events, and files.
-
 ## From camera notch to workspace
 
 | State | What you can do |
