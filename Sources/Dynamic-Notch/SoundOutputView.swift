@@ -2,16 +2,21 @@ import AppKit
 import CoreAudio
 import SwiftUI
 
-private struct OutputSnapshot {
+struct OutputSnapshot: Equatable {
     var devices: [OutputDevice] = []
     var selected = AudioDeviceID(0)
     var volume: Double?
     var muted: Bool?
 
-    static func read() async -> Self {
-        let selected = AudioSettings.currentOutput()
-        return Self(devices: AudioSettings.outputs(), selected: selected,
-                    volume: AudioSettings.volume(on: selected), muted: AudioSettings.muted(on: selected))
+    static func read(devices: () -> [OutputDevice] = AudioSettings.outputs,
+                     current: () -> AudioDeviceID = AudioSettings.currentOutput,
+                     volume: (AudioDeviceID) -> Double? = AudioSettings.volume,
+                     mute: (AudioDeviceID) -> Bool? = AudioSettings.muted) -> Self {
+        let available = devices()
+        let route = current()
+        guard available.contains(where: { $0.id == route }) else { return Self(devices: available) }
+        let snapshot = Self(devices: available, selected: route, volume: volume(route), muted: mute(route))
+        return route == current() ? snapshot : Self(devices: available)
     }
 }
 
@@ -21,7 +26,7 @@ struct SoundOutputView: View {
     @State private var snapshot = OutputSnapshot()
     @State private var loaded = false
     @State private var message: String?
-    @State private var editing: AudioDeviceID?
+    @State private var requestedOutput: AudioDeviceID?
     @Environment(\.accessibilityReduceTransparency) private var opaque
 
     var body: some View {
@@ -40,9 +45,13 @@ struct SoundOutputView: View {
                 if let muted = snapshot.muted {
                     Button {
                         let id = snapshot.selected
-                        guard AudioSettings.currentOutput() == id else { return }
-                        if AudioSettings.setMuted(!muted, on: id) { snapshot.muted = !muted }
-                        else { message = "Couldn’t change mute on this output." }
+                        guard AudioSettings.currentOutput() == id else {
+                            refresh()
+                            return
+                        }
+                        let accepted = AudioSettings.setMuted(!muted, on: id)
+                        refresh()
+                        message = accepted ? nil : "Couldn’t change mute on this output."
                     } label: {
                         Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2")
                             .frame(width: 22, height: 22)
@@ -67,22 +76,8 @@ struct SoundOutputView: View {
                         ForEach(snapshot.devices) { device in
                             let selected = snapshot.selected == device.id
                             OutputRow(device: device, selected: selected, volume: selected ? snapshot.volume : nil,
-                                      opaque: opaque, select: {
-                                message = AudioSettings.select(device.id) ? nil : "Couldn’t switch to this output."
-                            }, adjust: { value, finished in
-                                guard snapshot.selected == device.id, AudioSettings.currentOutput() == device.id else {
-                                    editing = nil
-                                    return
-                                }
-                                editing = finished ? nil : device.id
-                                if AudioSettings.setVolume(value, on: device.id) {
-                                    snapshot.volume = value
-                                    message = nil
-                                } else {
-                                    editing = nil
-                                    message = "This output controls its own volume."
-                                }
-                            })
+                                      opaque: opaque, select: { select(device.id) },
+                                      adjust: { adjustVolume($0, on: device.id) })
                         }
                     }
                 }
@@ -95,14 +90,52 @@ struct SoundOutputView: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .task(id: snapshot.selected) {
             for await _ in AudioSettings.changes(for: snapshot.selected) {
-                var next = await OutputSnapshot.read()
                 guard !Task.isCancelled else { return }
-                if editing == next.selected { next.volume = snapshot.volume }
-                if next.selected != snapshot.selected { editing = nil; message = nil }
-                snapshot = next
-                loaded = true
+                refresh()
             }
         }
+        .task(id: requestedOutput) {
+            guard let requested = requestedOutput else { return }
+            do { try await Task.sleep(for: .seconds(1.25)) } catch { return }
+            guard requestedOutput == requested else { return }
+            refresh()
+            if requestedOutput == requested {
+                requestedOutput = nil
+                message = "Couldn’t switch to this output."
+            }
+        }
+    }
+
+    private func refresh() {
+        let next = OutputSnapshot.read()
+        if snapshot != next { snapshot = next }
+        if requestedOutput == next.selected {
+            requestedOutput = nil
+            message = nil
+        }
+        loaded = true
+    }
+
+    private func select(_ id: AudioDeviceID) {
+        guard requestedOutput != id, snapshot.selected != id else { return }
+        requestedOutput = id
+        message = nil
+        if !AudioSettings.select(id) {
+            requestedOutput = nil
+            message = "Couldn’t switch to this output."
+        }
+        refresh()
+    }
+
+    private func adjustVolume(_ value: Double, on id: AudioDeviceID) {
+        guard AudioSettings.currentOutput() == id else {
+            refresh()
+            return
+        }
+        if let volume = snapshot.volume, abs(volume - value) < 0.001 { return }
+        let accepted = AudioSettings.setVolume(value, on: id)
+        if snapshot.selected == id { snapshot.volume = AudioSettings.volume(on: id) }
+        message = accepted ? nil : "Couldn’t change volume on this output."
     }
 }
 
@@ -112,9 +145,13 @@ private struct OutputRow: View {
     let volume: Double?
     let opaque: Bool
     let select: () -> Void
-    let adjust: (Double, Bool) -> Void
+    let adjust: (Double) -> Void
     @State private var hovering = false
     @FocusState private var focused: Bool
+    @State private var pointerAdjusted = false
+    @State private var keyboardMonitor: Any?
+
+    private var showsKeyboardFocus: Bool { focused && !pointerAdjusted }
     @Environment(\.notchMotionReduced) private var reduceMotion
 
     var body: some View {
@@ -123,24 +160,43 @@ private struct OutputRow: View {
                 GeometryReader { bounds in
                     rowLabel
                         .background(alignment: .leading) {
-                            Rectangle().fill(.white.opacity(0.83)).frame(width: bounds.size.width * volume)
+                            Rectangle().fill(.white.opacity(0.88)).frame(width: bounds.size.width * volume)
                         }
-                        .background(Color(white: 0.66).opacity(opaque ? 1 : 0.82))
+                        .background(.white.opacity(opaque ? 0.68 : 0.55))
                         .clipShape(Capsule())
                         .notchGlass(in: Capsule(), tint: .white.opacity(0.28), interactive: true)
                         .contentShape(Capsule())
                         .gesture(DragGesture(minimumDistance: 0)
-                            .onChanged { adjust(min(1, max(0, $0.location.x / bounds.size.width)), false) }
-                            .onEnded { adjust(min(1, max(0, $0.location.x / bounds.size.width)), true) })
+                            .onChanged {
+                                pointerAdjusted = true
+                                adjust(min(1, max(0, $0.location.x / max(1, bounds.size.width))))
+                            }
+                            .onEnded {
+                                pointerAdjusted = true
+                                adjust(min(1, max(0, $0.location.x / max(1, bounds.size.width))))
+                            })
                 }
                 .focusable().focused($focused).focusEffectDisabled()
-                .overlay { if focused { Capsule().strokeBorder(.tint, lineWidth: 2).allowsHitTesting(false) } }
+                .overlay {
+                    if showsKeyboardFocus { Capsule().strokeBorder(NotchDesign.focus, lineWidth: 2).allowsHitTesting(false) }
+                }
+                .onAppear {
+                    keyboardMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                        if event.window is DynamicNotchPanel { pointerAdjusted = false }
+                        return event
+                    }
+                }
+                .onDisappear {
+                    if let keyboardMonitor { NSEvent.removeMonitor(keyboardMonitor) }
+                    keyboardMonitor = nil
+                }
                 .onKeyPress(keys: [.leftArrow, .rightArrow]) { press in
-                    adjust(min(1, max(0, volume + (press.key == .rightArrow ? 0.05 : -0.05))), true)
+                    pointerAdjusted = false
+                    adjust(min(1, max(0, volume + (press.key == .rightArrow ? 0.05 : -0.05))))
                     return .handled
                 }
                 .accessibilityRepresentation {
-                    Slider(value: Binding(get: { volume }, set: { adjust($0, true) }), in: 0...1) {
+                    Slider(value: Binding(get: { volume }, set: adjust), in: 0...1) {
                         Text("\(device.name) volume")
                     }.accessibilityValue(volume.formatted(.percent.precision(.fractionLength(0))))
                 }
@@ -153,6 +209,7 @@ private struct OutputRow: View {
                 }
                 .buttonStyle(.plain).accessibilityLabel(device.name)
                 .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityValue(selected ? "Selected" : "")
             }
         }
         .frame(height: 34)
@@ -165,9 +222,9 @@ private struct OutputRow: View {
             Text(device.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
             Spacer(minLength: 4)
             if selected {
-                Image(systemName: volume != nil && (hovering || focused) ? "speaker.wave.2.fill" : "checkmark")
+                Image(systemName: volume != nil && (hovering || showsKeyboardFocus) ? "speaker.wave.2.fill" : "checkmark")
                     .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-                    .animation(reduceMotion ? nil : NotchMotion.soundOutput, value: hovering || focused)
+                    .animation(reduceMotion ? nil : NotchMotion.soundOutput, value: hovering || showsKeyboardFocus)
             }
         }
         .font(.system(size: 13, weight: .semibold))

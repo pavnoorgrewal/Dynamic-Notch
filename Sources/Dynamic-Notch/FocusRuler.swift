@@ -113,7 +113,7 @@ struct FocusRuler: View {
                     guard enabled, scroll.isConnected else { return }
                     pointerFocus = true
                     focused = true
-                    change(to: scale.clickedMinute(scrollOffset: scroll.offset,
+                    select(to: scale.clickedMinute(scrollOffset: scroll.offset,
                                                    location: value.location.x,
                                                    viewportWidth: geometry.size.width))
                 })
@@ -152,12 +152,12 @@ struct FocusRuler: View {
             guard enabled else { return .ignored }
             pointerFocus = false
             switch press.key {
-            case .home: change(to: range.lowerBound)
-            case .end: change(to: range.upperBound)
-            case .pageUp: change(to: minutes + 5)
-            case .pageDown: change(to: minutes - 5)
-            case .rightArrow, .upArrow: change(to: minutes + 1)
-            default: change(to: minutes - 1)
+            case .home: select(to: range.lowerBound)
+            case .end: select(to: range.upperBound)
+            case .pageUp: select(to: minutes + 5)
+            case .pageDown: select(to: minutes - 5)
+            case .rightArrow, .upArrow: select(to: minutes + 1)
+            default: select(to: minutes - 1)
             }
             return .handled
         }
@@ -167,8 +167,8 @@ struct FocusRuler: View {
         .accessibilityAdjustableAction { direction in
             guard enabled else { return }
             switch direction {
-            case .increment: change(to: minutes + 1)
-            case .decrement: change(to: minutes - 1)
+            case .increment: select(to: minutes + 1)
+            case .decrement: select(to: minutes - 1)
             @unknown default: break
             }
         }
@@ -216,6 +216,12 @@ struct FocusRuler: View {
         if haptics { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
     }
 
+    private func select(to proposed: Int) {
+        trackOffset = false
+        sampledMinute = nil
+        change(to: proposed)
+    }
+
     private func sample(_ offset: CGFloat, viewportWidth: CGFloat) {
         let minute = scale.centeredMinute(scrollOffset: offset, viewportWidth: viewportWidth)
         guard minute != minutes else { return }
@@ -225,6 +231,7 @@ struct FocusRuler: View {
     }
 
     private func settle(using reader: ScrollViewProxy, viewportWidth: CGFloat) {
+        guard trackOffset, dragStart == nil, !scroll.selectionLocked else { return }
         let minute = scale.centeredMinute(scrollOffset: scroll.offset, viewportWidth: viewportWidth)
         trackOffset = false
         sampledMinute = minute == minutes ? nil : minute
@@ -252,12 +259,6 @@ final class RulerScrollInput {
     var isConnected: Bool { view != nil }
     var offset: CGFloat { view?.contentView.bounds.minX ?? 0 }
     var selectionLocked = false
-
-    func selectedMinute(range: ClosedRange<Int>, spacing: CGFloat, fallback: Int) -> Int {
-        guard let clip = view?.contentView else { return fallback }
-        return MinuteRulerScale(minutes: range, spacing: spacing)
-            .centeredMinute(scrollOffset: clip.bounds.minX, viewportWidth: clip.bounds.width)
-    }
 
     func move(to x: CGFloat, animated: Bool = false) {
         guard let view, let document = view.documentView else { return }
@@ -351,11 +352,15 @@ private struct RulerScrollProbe: NSViewRepresentable {
                 let y = event.scrollingDeltaY
                 let horizontal = x != 0 && abs(x) >= abs(y)
                 if event.hasPreciseScrollingDeltas {
-                    if horizontal { self.start(); self.scheduleSettle(delay: 0.18) }
-                    guard !horizontal, x == 0, y != 0, let input = self.input else { return event }
-                    self.start()
+                    if x != 0 || y != 0 { self.start() }
+                    let phase = event.momentumPhase.isEmpty ? event.phase : event.momentumPhase
+                    if phase.isEmpty || phase.contains(.ended) || phase.contains(.cancelled) {
+                        self.scheduleSettle()
+                    } else {
+                        self.pendingSnap?.cancel()
+                    }
+                    guard !horizontal, y != 0, let input = self.input else { return event }
                     input.move(to: input.offset - y)
-                    self.scheduleSettle()
                     return nil
                 }
                 let delta = horizontal ? x : y
@@ -384,6 +389,7 @@ private struct RulerScrollProbe: NSViewRepresentable {
             if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
             boundsObserver = nil
             pendingSnap?.cancel()
+            if input?.view === enclosingScrollView { input?.view = nil }
         }
     }
 }

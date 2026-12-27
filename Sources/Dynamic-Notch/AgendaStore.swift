@@ -152,6 +152,8 @@ final class EventKitCalendarAccess: AgendaCalendarAccess {
 
 @MainActor
 final class AgendaStore: ObservableObject {
+    @Published var composerDraft: CalendarComposerDraft?
+
     private let access: AgendaCalendarAccess
     let defaults: UserDefaults
     @Published private(set) var status: EKAuthorizationStatus

@@ -19,7 +19,9 @@ struct NotchDetailView: View {
             AgendaView(agenda: agenda, goBack: back, openComposer: { state.showDetail(.newEvent) },
                        openEvent: { state.showDetail(.event($0)) })
         case .newEvent:
-            CalendarEventComposer(agenda: agenda, cancel: back, saved: back)
+            CalendarEventComposer(agenda: agenda, cancel: finishComposer, saved: finishComposer,
+                                  draft: Binding(get: { agenda.composerDraft ?? CalendarComposerDraft(agenda: agenda) },
+                                                 set: { agenda.composerDraft = $0 }), back: back)
                 .padding(.top, 2)
         default:
             VStack(alignment: .leading, spacing: NotchDesign.widgetSpacing) {
@@ -41,6 +43,11 @@ struct NotchDetailView: View {
 
     private func back() { state.goBack() }
 
+    private func finishComposer() {
+        agenda.composerDraft = nil
+        back()
+    }
+
     @ViewBuilder private var detailContent: some View {
         switch detail {
         case .event(let id):
@@ -52,7 +59,7 @@ struct NotchDetailView: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
             } else {
-                EmptyNotice(icon: "calendar", title: "Event unavailable", detail: "Return to Calendar to refresh the day.")
+                EmptyNotice(icon: "calendar", title: "Event unavailable", detail: "Return to Calendar to refresh the day.", tint: NotchDesign.calendar)
             }
         case .weather, .systemWeather:
             ScrollView {
@@ -61,8 +68,10 @@ struct NotchDetailView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         case .camera, .systemCamera:
-            CameraMirror(expanded: state.expanded && state.detail == detail, dismiss: back)
-        case .soundOutput:
+            CameraMirror(mirror: state.camera, active: state.expanded && state.detail == detail) {
+                state.activateCamera(for: detail)
+            }
+        case .soundOutput, .systemSound:
             SoundOutputView(track: media.track, artwork: media.artwork)
         case .recentTracks:
             RecentTracksView(media: media)
@@ -75,11 +84,10 @@ struct NotchDetailView: View {
         case .notes:
             QuickNotes(store: state.workspace)
         case .system:
-            SystemView(open: state.showDetail)
+            SystemView(showsCamera: state.widgetIsEnabled(.camera), showsWeather: state.widgetIsEnabled(.weather),
+                       open: state.showDetail)
         case .systemApps:
             LauncherView()
-        case .systemSound:
-            SoundOutputView()
         case .awake:
             StayAwakeView(store: state.awake)
         case .reminders:

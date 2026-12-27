@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Combine
+import OSLog
 import QuartzCore
 import ServiceManagement
 
@@ -42,6 +43,9 @@ final class DynamicNotchPanel: NSPanel {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             .subtracting(.capsLock)
+        if event.keyCode == 53, modifiers.isEmpty,
+           (firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
+           dismissOnEscape?() == true { return true }
         let key = event.charactersIgnoringModifiers?.lowercased()
         // An accessory panel doesn't activate the app’s menu bar when it takes keyboard focus.
         let action: Selector?
@@ -75,6 +79,8 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
     private var hoverTimer: Timer?
     private var displayLink: CADisplayLink?
     private var resize: NotchFrameMotion?
+    private var motionInterval: OSSignpostIntervalState?
+    private var lastDisplayTime: CFTimeInterval?
     private var lastPresentation: NotchPresentation = .idle
     private var menuTracking = false
     private var pointerHeldInside = false
@@ -88,7 +94,6 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
     private let settingsNavigation = SettingsNavigation()
     private var settingsShortcut: Any?
     private var started = false
-    private var dashboardWindow: NSWindow?
     private var homeWindow: NSWindow?
     private var hover = NotchHover()
     private var artworkHover = ArtworkHover()
@@ -122,17 +127,7 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         panel.animationBehavior = .none
         panel.delegate = self
         panel.title = "Dynamic Notch"
-        panel.dismissOnEscape = { [weak self] in
-            guard let self, self.state.expanded, !self.menuTracking, NSApp.modalWindow == nil,
-                  NotchInteraction.flag("Notch.dismissEscape", in: self.defaults),
-                  self.panel?.attachedSheet == nil else { return false }
-            if self.state.goBack() {
-                self.keepOpenDuringNavigation()
-            } else {
-                self.setExpanded(false, suppressUntilExit: true)
-            }
-            return true
-        }
+        panel.dismissOnEscape = { [weak self] in self?.handleEscape() == true }
         panel.compactClick = { [weak self] point in self?.activateCompact(at: point) == true }
         panel.compactScroll = { [weak self] event in self?.handleCompactScroll(event) ?? false }
         self.panel = panel
@@ -165,6 +160,10 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(woke),
                                                           name: NSWorkspace.didWakeNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(accessibilityChanged),
+                                                          name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(clockChanged),
+                                               name: .NSSystemClockDidChange, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(menuBeganTracking),
                                                name: NSMenu.didBeginTrackingNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(menuEndedTracking),
@@ -180,11 +179,19 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         .receive(on: RunLoop.main)
         .sink { [weak self] in self?.updatePresentation() }
         let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        globalClick = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in self?.dismissOutside() }
+        globalClick = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in
+            guard let self else { return }
+            self.dismissOutside(at: self.pointerLocation())
+        }
         localClick = NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
             guard let self else { return event }
-            if let panel = self.panel, event.window === panel { self.pointerHeldInside = true }
-            self.dismissOutside()
+            let point = event.window?.convertPoint(toScreen: event.locationInWindow) ?? self.pointerLocation()
+            if let panel = self.panel, event.window === panel, let layout = self.activeLayout,
+               self.containsPointer(point, in: panel.frame, layout: layout, hover: false) {
+                self.pointerHeldInside = true
+            } else {
+                self.dismissOutside(at: point)
+            }
             return event
         }
         preferencesObserver = state.advanced.$options.receive(on: RunLoop.main).sink { [weak self] options in
@@ -218,8 +225,8 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         state.reconcileDestination()
         settingsWindow?.appearance = options.experience.appearance.appKit
         state.media.sessionPolicy = options.experience.sessionPolicy
-        if previous?.experience.hiddenWidgets != options.experience.hiddenWidgets {
-            state.workspace.setEnabled(state.widgetIsEnabled(.clipboard))
+        if previous?.experience.hiddenWidgets != options.experience.hiddenWidgets || previous?.enabled != options.enabled {
+            state.workspace.setEnabled(options.enabled && state.widgetIsEnabled(.clipboard))
         }
         if previous?.experience != options.experience { state.objectWillChange.send() }
         if previous?.enabled != options.enabled || previous?.displays != options.displays ||
@@ -249,10 +256,23 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         guard let chosen = NSScreen.screens.first(where: { $0.dynamicNotchIdentifier == preferred })
                 ?? NSScreen.screens.first(where: { DisplayLayout(screen: $0).notchWidth != nil })
                 ?? NSScreen.main ?? NSScreen.screens.first, let panel else { return }
+        let sameDisplay = screen?.dynamicNotchIdentifier == chosen.dynamicNotchIdentifier
         screen = chosen
         state.refreshCompactActivity()
         let layout = displayLayout(chosen)
+        let geometryChanged = !sameDisplay || activeLayout?.hasSamePanelGeometry(as: layout) != true
         activeLayout = layout
+        if !geometryChanged {
+            if state.advanced.options.enabled && layout.showsPanel {
+                if !panel.isVisible { panel.orderFrontRegardless() }
+                updatePresentation()
+            } else {
+                setExpanded(false)
+                stopResizing()
+                panel.orderOut(nil)
+            }
+            return
+        }
         stopResizing()
         panel.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle, .stationary,
             layout.profile.fullscreen
@@ -261,8 +281,8 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
                             open: { [weak self] in self?.openFromCap() },
                             close: { [weak self] in self?.setExpanded(false, suppressUntilExit: true) },
                             navigate: { [weak self] page in self?.navigate(to: page) },
+                            escape: { [weak self] in self?.handleEscape() == true },
                             editDashboard: { [weak self] in self?.showHomeEditor() },
-                            editLibrary: { [weak self] in self?.showDashboardEditor() },
                             settings: { [weak self] in self?.showSettings() },
                             widgetSettings: { [weak self] widget in
                                 switch widget {
@@ -274,9 +294,7 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
                                     self?.showSettingsPage(.widgets)
                                 }
                             })
-        let host = NotchHostingView(rootView: root.defaultAppStorage(defaults))
-        host.sizingOptions = []
-        panel.contentView = host
+        installRoot(root.defaultAppStorage(defaults), in: panel)
         lastPresentation = state.presentation
         panel.setFrame(state.frame(in: layout), display: true)
         if state.advanced.options.enabled && layout.showsPanel { panel.orderFrontRegardless() }
@@ -286,10 +304,25 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         }
     }
 
+    private func installRoot<Content: View>(_ root: Content, in panel: DynamicNotchPanel) {
+        if let host = panel.contentView as? NotchHostingView<Content> {
+            host.rootView = root
+        } else {
+            let host = NotchHostingView(rootView: root)
+            host.sizingOptions = []
+            panel.contentView = host
+        }
+    }
+
     @objc private func woke() {
         state.catchUpTimers()
+        state.awake.refreshExpiration()
         updateDisplay()
     }
+
+    @objc private func clockChanged() { state.awake.refreshExpiration() }
+
+    @objc private func accessibilityChanged() { updatePresentation() }
 
     private func openFromCap() { setExpanded(true) }
 
@@ -307,9 +340,12 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
 
     private func activateCompact(at point: NSPoint) -> Bool {
         guard !state.expanded, let panel, let layout = activeLayout,
-              state.advanced.options.enabled, layout.showsPanel, !menuTracking, NSApp.modalWindow == nil,
+              state.advanced.options.enabled, state.advanced.options.openOnClick,
+              layout.showsPanel, !menuTracking, NSApp.modalWindow == nil,
               !state.fileDragTargeted, !state.shelfDropTargeted,
-              containsPointer(point, in: panel.frame, layout: layout, hover: false) else { return false }
+              containsPointer(point, in: compactInputFrame(in: layout, actual: panel.frame),
+                              layout: layout, hover: false) else { return false }
+        NotchPerformance.signpost.emitEvent("Compact click accepted")
         state.showPage(.home)
         setExpanded(true)
         return true
@@ -329,7 +365,11 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         // Keep the compact panel eligible for a click even before the next pointer sample.
         panel.ignoresMouseEvents = false
         state.media.setNotchVisible(open)
-        if !open { openedFromMenu = false; navigationGraceUntil = 0 }
+        if !open {
+            openedFromMenu = false
+            navigationGraceUntil = 0
+            pointerHeldInside = false
+        }
         updatePresentation()
         if open {
             panel.ignoresMouseEvents = false
@@ -353,7 +393,8 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
             openedFromMenu = true
             setExpanded(true)
         }
-        guard let layout = activeLayout, let panel, let screen, state.advanced.options.enabled else { return }
+        guard let layout = activeLayout, let panel, let screen,
+              layout.showsPanel, state.advanced.options.enabled else { return }
         let nextPresentation = state.presentation
         let kind = NotchMotion.transition(from: lastPresentation, to: nextPresentation)
         if lastPresentation != nextPresentation,
@@ -363,18 +404,21 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         }
         lastPresentation = nextPresentation
         let target = state.frame(in: layout)
-        guard target != resize?.target, target != panel.frame || resize != nil else { return }
+        guard target != panel.frame || resize != nil else { return }
         if !state.experience.animates {
             stopResizing()
             panel.setFrame(target, display: true)
-            panel.invalidateShadow()
             return
         }
+        guard target != resize?.target else { return }
         let now = CACurrentMediaTime()
-        NotchPerformance.signpost.emitEvent("Notch transition scheduled")
         resize = NotchFrameMotion(from: panel.frame, to: target, at: now, replacing: resize,
-                                  speed: state.advanced.options.motion, kind: kind,
-                                  revealingMetadata: nextPresentation == .mediaPreview)
+                                  speed: state.advanced.options.motion, kind: kind)
+        finishMotionInterval()
+        let signpost = NotchPerformance.signpost
+        if signpost.isEnabled {
+            motionInterval = signpost.beginInterval("Notch frame transition", id: signpost.makeSignpostID(), "\(String(describing: kind))")
+        }
         if displayLink == nil {
             // The compact window can be entirely behind the physical camera cutout.
             let link = screen.displayLink(target: self, selector: #selector(animatePanel))
@@ -384,12 +428,20 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
     }
 
     @objc private func animatePanel(_ link: CADisplayLink) {
-        guard let panel, let resize else { stopResizing(); return }
-        let sample = resize.sample(at: link.targetTimestamp, speed: state.advanced.options.motion)
-        panel.setFrame(sample.frame, display: true)
+        guard let panel, var resize else { stopResizing(); return }
+        let timestamp = link.targetTimestamp
+        if let lastDisplayTime {
+            let gap = timestamp - lastDisplayTime
+            if gap > 1.5 * max(link.duration, timestamp - link.timestamp) {
+                NotchPerformance.signpost.emitEvent("Notch display link gap", "\(gap * 1_000) ms")
+            }
+        }
+        lastDisplayTime = timestamp
+        let sample = resize.advance(to: timestamp)
+        self.resize = resize
+        if panel.frame != sample.frame { panel.setFrame(sample.frame, display: true) }
         if sample.settled {
             stopResizing()
-            panel.invalidateShadow()
         }
     }
 
@@ -397,6 +449,15 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         displayLink?.invalidate()
         displayLink = nil
         resize = nil
+        lastDisplayTime = nil
+        finishMotionInterval()
+    }
+
+    private func finishMotionInterval() {
+        if let motionInterval {
+            NotchPerformance.signpost.endInterval("Notch frame transition", motionInterval)
+            self.motionInterval = nil
+        }
     }
 
     @objc private func menuBeganTracking() { menuTracking = true }
@@ -407,10 +468,7 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         let local = CGPoint(x: point.x - frame.minX, y: max(0, frame.maxY - point.y))
         let bounds = CGRect(origin: .zero, size: frame.size)
         guard frame.insetBy(dx: 0, dy: hover ? -1 : 0).contains(point) else { return false }
-        let expanded = state.frame(in: layout, presentation: state.expandedPresentation)
-        let chrome = NotchChrome(bounds: bounds, compactHeight: layout.compactSize.height,
-                                 expandedHeight: expanded.height,
-                                 previewHeight: state.expanded ? 0 : NotchInteraction.previewExtent)
+        let chrome = layout.chrome(in: bounds)
         let shape = DynamicNotchSilhouette(capHeight: layout.capHeight, notched: layout.notchWidth != nil,
                                    radius: layout.radius, expansion: chrome.reveal)
         return chrome.contains(local, shape: shape, dockWidth: NotchDock.width,
@@ -421,11 +479,15 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         guard let layout = activeLayout, let panel, layout.showsPanel,
               state.advanced.options.enabled else { return }
         let point = pointerLocation()
-        let modal = NSApp.modalWindow != nil || panel.attachedSheet != nil || menuTracking
-        let overChild = panel.childWindows?.contains(where: { $0.isVisible && $0.frame.contains(point) }) ?? false
         let buttonsPressed = NSEvent.pressedMouseButtons != 0
         if !buttonsPressed { pointerHeldInside = false }
-        if modal || overChild || pointerHeldInside { return }
+        let inWindow = containsPointer(point, in: panel.frame, layout: layout, hover: false)
+        if (!state.expanded || inWindow) && panel.ignoresMouseEvents { panel.ignoresMouseEvents = false }
+        if hasModalInteraction(in: panel) || overChildWindow(of: panel, at: point) ||
+           state.expanded && protectsOpenPanel(panel) {
+            hover.reset(suppressUntilExit: false)
+            return
+        }
         if !state.expanded && anotherNotchWindowIsKey {
             clearArtworkHover()
             state.hoverAcknowledged = false
@@ -441,22 +503,14 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
             hover.reset(suppressUntilExit: false)
             return
         }
-        if state.expanded, panel.isKeyWindow, let editor = panel.firstResponder as? NSTextView, editor.isEditable {
-            hover.reset(suppressUntilExit: false)
-            return
-        }
-
-        let inWindow = containsPointer(point, in: panel.frame, layout: layout, hover: false)
-        if (!state.expanded || inWindow) && panel.ignoresMouseEvents {
-            panel.ignoresMouseEvents = false
-        } else if state.expanded && !inWindow && !buttonsPressed && !state.fileDragTargeted && !state.shelfDropTargeted {
-            if !panel.ignoresMouseEvents { panel.ignoresMouseEvents = true }
+        if state.expanded && !inWindow && !buttonsPressed && !panel.ignoresMouseEvents {
+            panel.ignoresMouseEvents = true
         }
         let now = ProcessInfo.processInfo.systemUptime
         let cap = compactFrame(in: layout, actual: panel.frame)
         let onBaseCap = containsPointer(point, in: cap, layout: layout, hover: true)
         let onCap = onBaseCap || (!state.expanded && (state.hoverAcknowledged || state.compactMediaPreview) &&
-            containsPointer(point, in: panel.frame, layout: layout, hover: true))
+            containsPointer(point, in: compactInputFrame(in: layout, actual: panel.frame), layout: layout, hover: true))
         let overPanel = state.expanded && containsPointer(point, in: panel.frame, layout: layout, hover: true)
         if state.expanded && !overPanel && now < navigationGraceUntil { return }
         if openedFromMenu {
@@ -464,13 +518,15 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
             guard containsPointer(point, in: destination, layout: layout, hover: true) else { return }
             openedFromMenu = false
         }
-        let dragging = state.fileDragTargeted || state.shelfDropTargeted
+        let dragging = state.fileDragInProgress
         if state.expanded && (defaults.bool(forKey: "Notch.pinOpen") || dragging) { return }
         if !onCap {
             mediaGesture.reset()
             suppressHoverForSwipe = false
         }
+        let preview = layout.frame(for: .mediaPreview)
         let canPeek = !state.expanded && !dragging && state.compactActivity == .playback &&
+            panel.frame.width <= preview.width + 0.5 && panel.frame.height <= preview.height + 0.5 &&
             state.compactMetadata != nil && NotchInteraction.showsCompactArtwork(in: defaults) &&
             NotchInteraction.flag("Notch.metadataPreview", in: defaults)
         let artworkX = cap.minX + NotchInteraction.artworkCenter(in: cap.width, cameraWidth: layout.notchWidth ?? 0)
@@ -504,7 +560,7 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
 
     private var anotherNotchWindowIsKey: Bool {
         guard let key = NSApp.keyWindow else { return false }
-        return key === settingsWindow || key === homeWindow || key === dashboardWindow
+        return key === settingsWindow || key === homeWindow
     }
 
     private func compactFrame(in layout: DisplayLayout, actual: NSRect) -> NSRect {
@@ -513,8 +569,16 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         let target = state.frame(in: layout, presentation: presentation)
         if state.expanded { return target }
         let width = min(actual.width, target.width)
-        return NSRect(x: actual.midX - width / 2, y: actual.maxY - target.height,
-                      width: width, height: target.height)
+        let height = min(actual.height, target.height)
+        return NSRect(x: actual.midX - width / 2, y: actual.maxY - height, width: width, height: height)
+    }
+
+    private func compactInputFrame(in layout: DisplayLayout, actual: NSRect) -> NSRect {
+        let target = state.compactMediaPreview ? layout.frame(for: .mediaPreview) :
+            layout.frame(for: .hover(state.compactActivity), compactTimerLong: state.compactTimerLong)
+        let width = min(actual.width, target.width)
+        let height = min(actual.height, target.height)
+        return NSRect(x: actual.midX - width / 2, y: actual.maxY - height, width: width, height: height)
     }
 
     private func clearArtworkHover() {
@@ -533,19 +597,21 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
     }
 
     private func handleCompactScroll(_ event: NSEvent) -> Bool {
+        guard event.hasPreciseScrollingDeltas, event.momentumPhase.isEmpty else { return false }
         guard let panel, let layout = activeLayout, !state.expanded, !state.fileDragTargeted,
               !state.shelfDropTargeted, !menuTracking, NSApp.modalWindow == nil, !anotherNotchWindowIsKey,
               state.widgetIsEnabled(.media),
               NotchInteraction.flag("Notch.mediaSwipes", in: defaults),
               state.compactMetadata != nil,
               state.compactActivity == .playback || state.compactActivity == .focusPlayback,
-              containsPointer(pointerLocation(),
-                              in: state.hoverAcknowledged ? panel.frame : compactFrame(in: layout, actual: panel.frame),
+              containsPointer(event.window === panel ? panel.convertPoint(toScreen: event.locationInWindow) : pointerLocation(),
+                              in: compactInputFrame(in: layout, actual: panel.frame),
                               layout: layout, hover: false) else {
             mediaGesture.reset()
             return false
         }
         let now = ProcessInfo.processInfo.systemUptime
+        let consumed = mediaGesture.consumesScroll
         let command = mediaGesture.update(x: event.scrollingDeltaX, y: event.scrollingDeltaY,
                                           phase: event.phase, momentum: event.momentumPhase,
                                           precise: event.hasPreciseScrollingDeltas,
@@ -554,7 +620,7 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
             suppressHoverForSwipe = true
             state.performCompactTransport(command)
         }
-        return command != nil || mediaGesture.blocksHover(at: now) && event.hasPreciseScrollingDeltas
+        return mediaGesture.consumesScroll || consumed && !event.phase.intersection([.ended, .cancelled]).isEmpty
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -641,14 +707,39 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         showSettingsPage(.widgets)
     }
 
-    private func dismissOutside() {
-        let point = pointerLocation()
-        guard !defaults.bool(forKey: "Notch.pinOpen"),
-              defaults.object(forKey: "Notch.dismissOutside") as? Bool ?? true,
-              !menuTracking, NSApp.modalWindow == nil, let panel, let layout = activeLayout,
-              !containsPointer(point, in: panel.frame, layout: layout, hover: false),
-              !(panel.childWindows?.contains { $0.isVisible && $0.frame.contains(point) } ?? false)
-        else { return }
+    private func hasModalInteraction(in panel: DynamicNotchPanel) -> Bool {
+        menuTracking || NSApp.modalWindow != nil || panel.attachedSheet != nil
+    }
+
+    private func overChildWindow(of panel: DynamicNotchPanel, at point: NSPoint) -> Bool {
+        panel.childWindows?.contains { $0.isVisible && $0.frame.contains(point) } ?? false
+    }
+
+    private var pointerInteractionInProgress: Bool {
+        pointerHeldInside && NSEvent.pressedMouseButtons != 0
+    }
+
+    private func protectsOpenPanel(_ panel: DynamicNotchPanel) -> Bool {
+        let editingText = (panel.firstResponder as? NSTextView)?.isEditable == true
+        return editingText || pointerInteractionInProgress || state.fileDragInProgress
+    }
+
+    private func handleEscape() -> Bool {
+        guard state.expanded, let panel, !hasModalInteraction(in: panel),
+              (panel.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
+              !pointerInteractionInProgress, !state.fileDragInProgress,
+              NotchInteraction.flag("Notch.dismissEscape", in: defaults) else { return false }
+        if state.goBack() { keepOpenDuringNavigation() }
+        else { setExpanded(false, suppressUntilExit: true) }
+        return true
+    }
+
+    private func dismissOutside(at point: NSPoint) {
+        guard let panel, let layout = activeLayout, !hasModalInteraction(in: panel),
+              !defaults.bool(forKey: "Notch.pinOpen"),
+              NotchInteraction.flag("Notch.dismissOutside", in: defaults),
+              !protectsOpenPanel(panel), !overChildWindow(of: panel, at: point),
+              !containsPointer(point, in: panel.frame, layout: layout, hover: false) else { return }
         clearArtworkHover()
         setExpanded(false, suppressUntilExit: true)
     }
@@ -715,7 +806,6 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
             let view = NotchSettings(state: state, settings: state.advanced, media: state.media,
                                      navigation: settingsNavigation, updateDisplay: { [weak self] in self?.updateDisplay() },
                                      editHome: { [weak self] in self?.showHomeEditor(returnToNotch: false) },
-                                     editLibrary: { [weak self] in self?.showDashboardEditor() },
                                      diagnostics: { [weak self] in self?.diagnostics() ?? "" })
             let host = NSHostingView(rootView: view.defaultAppStorage(defaults))
             host.sizingOptions = []
@@ -755,21 +845,6 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
             else { self.settingsWindow?.makeKeyAndOrderFront(nil) }
         })
         homeWindow = showWindow(homeWindow, title: "Edit Home", view: view)
-    }
-
-    private func showDashboardEditor() {
-        setExpanded(false, suppressUntilExit: true)
-        if dashboardWindow?.isVisible == true {
-            dashboardWindow?.makeKeyAndOrderFront(nil)
-            return
-        }
-        let view = DashboardEditor(draft: state.dashboard, page: state.dashboardPage, cancel: { [weak self] in
-            self?.dashboardWindow?.close()
-        }, save: { [weak self] layout in
-            self?.state.dashboard = layout
-            self?.dashboardWindow?.close()
-        })
-        dashboardWindow = showWindow(dashboardWindow, title: "Widget Library Layout", view: view)
     }
 
     private func showWindow<V: View>(_ existing: NSWindow?, title: String, view: V) -> NSWindow {

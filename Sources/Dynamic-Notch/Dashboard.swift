@@ -64,14 +64,15 @@ enum DashboardWidget: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .agenda, .month: Color(nsColor: .systemRed)
         case .focus: FocusMode.focus.tint
-        case .media, .camera: Color(nsColor: .systemPurple)
+        case .media: Color(nsColor: .systemPurple)
+        case .camera: NotchDesign.camera
         case .timer: FocusMode.timerTint
-        case .weather: Color(nsColor: .systemBlue)
-        case .notes: Color(nsColor: .systemYellow)
+        case .weather: NotchDesign.weather
+        case .notes: NotchDesign.notes
         case .awake: Color(nsColor: .systemOrange)
         case .shelf, .tools: Color(nsColor: .systemBlue)
-        case .clipboard: Color(nsColor: .systemTeal)
-        case .system: Color(nsColor: .systemGreen)
+        case .clipboard: NotchDesign.clipboard
+        case .system: NotchDesign.system
         case .shortcuts, .agents, .reminders: Color(red: 0.88, green: 0.87, blue: 1)
         }
     }
@@ -105,7 +106,7 @@ struct DashboardLayout: Codable, Equatable {
 
     static func load(_ data: Data?) -> Self {
         guard let data, let saved = try? JSONDecoder().decode(Self.self, from: data), saved.isValid else { return .standard }
-        return saved.migratingTimer().migratingCalendar().migratingRemovedWidgets()
+        return saved.migratingRemovedWidgets().migratingTimer().migratingCalendar()
     }
 
     func migratingRemovedWidgets() -> Self {
@@ -127,14 +128,20 @@ struct DashboardLayout: Codable, Equatable {
     }
 
     func migratingCalendar() -> Self {
-        let hasWideCalendar = pages.flatMap { $0 }.contains { ($0.widget == .agenda || $0.widget == .month) && $0.wide }
+        func isCalendar(_ tile: Tile) -> Bool { tile.widget == .agenda || tile.widget == .month }
+        guard let firstPage = pages.firstIndex(where: { $0.contains(where: isCalendar) }) else { return self }
+        let widePage = pages.firstIndex { $0.contains { isCalendar($0) && $0.wide } }
+        let occupied = pages[firstPage].filter { !isCalendar($0) }.reduce(0) { $0 + ($1.wide ? 2 : 1) }
+        // If the early page has no room for a wide Calendar, keep the original wide placement.
+        let wideInOriginalSlot = widePage != nil && occupied + 2 > Self.capacity
+        let destination = wideInOriginalSlot ? (widePage ?? firstPage) : firstPage
         var placed = false
-        return Self(pages: pages.map { page in
+        return Self(pages: pages.enumerated().map { pageIndex, page in
             page.compactMap { tile in
-                guard tile.widget == .agenda || tile.widget == .month else { return tile }
-                guard !placed else { return nil }
+                guard isCalendar(tile) else { return tile }
+                guard pageIndex == destination, !placed, !wideInOriginalSlot || tile.wide else { return nil }
                 placed = true
-                return Tile(widget: .agenda, wide: hasWideCalendar || tile.wide)
+                return Tile(widget: .agenda, wide: widePage != nil)
             }
         })
     }
@@ -170,48 +177,6 @@ struct DashboardLayout: Codable, Equatable {
             if used + width > 5 { rows.append([tile]) }
             else { rows[rows.count - 1].append(tile) }
         }
-    }
-}
-
-struct DashboardIcon: View {
-    let tile: DashboardLayout.Tile
-    var unit: CGFloat = 74
-    var highlighted = false
-    var showsLabel = true
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    private var side: CGFloat { min(49, unit * 0.72) }
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: side * 0.27, style: .continuous) }
-
-    var body: some View {
-        VStack(spacing: 6) {
-            DashboardGlyph(widget: tile.widget, side: side)
-                .frame(width: tile.wide ? side + unit : side, height: side)
-                .background {
-                    shape.fill(LinearGradient(colors: [Color(white: 0.21), Color(white: 0.095), .black],
-                                              startPoint: .topLeading, endPoint: .bottomTrailing))
-                    shape.fill(tile.widget.tint.opacity(highlighted ? 0.17 : 0.045))
-                }
-                .clipShape(shape)
-                .overlay {
-                    shape.strokeBorder(LinearGradient(colors: [.white.opacity(highlighted || contrast == .increased ? 0.38 : 0.21),
-                                                                .white.opacity(0.075)],
-                                                      startPoint: .top, endPoint: .bottom), lineWidth: 1)
-                }
-                .shadow(color: .black.opacity(0.22), radius: 3, y: 2)
-                .accessibilityHidden(true)
-
-            if showsLabel {
-                Text(tile.widget.title)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(paper)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-            }
-        }
-        .frame(width: tile.wide ? unit * 2 + 8 : unit, height: side + (showsLabel ? 19 : 8))
-        .contentShape(RoundedRectangle(cornerRadius: 12))
-        .accessibilityLabel(tile.widget.title)
     }
 }
 
@@ -260,212 +225,5 @@ struct DashboardGlyph: View {
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(widget.tint)
         }
-    }
-}
-
-struct DashboardView: View {
-    @ObservedObject var state: DynamicNotchState
-    var edit: () -> Void
-    var editLibrary: () -> Void = {}
-    var settings: (DashboardWidget) -> Void = { _ in }
-    @State private var hovered: DashboardWidget?
-    @Environment(\.notchMotionReduced) private var reduceMotion
-
-    var body: some View {
-        VStack(spacing: 6) {
-            HStack {
-                Button {
-                    state.dashboardPage = 0
-                } label: {
-                    Image(systemName: "square.grid.2x2.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 23, height: 23)
-                        .background(.white.opacity(0.055), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("First dashboard page")
-                .help("First dashboard page")
-                Spacer()
-                IconAction("Arrange Widget Library", icon: "arrow.up.arrow.down", diameter: 23, action: editLibrary)
-                IconAction("Edit Home", icon: "slider.horizontal.3", diameter: 23, action: edit)
-            }
-            let layout = state.libraryLayout
-            GeometryReader { geometry in
-                let unit = min(86, max(34, (geometry.size.width - 36) / 5))
-                ScrollView {
-                    VStack(spacing: 6) {
-                        if layout.pages[state.dashboardPage].isEmpty {
-                            Text("This page is empty.").foregroundStyle(muted).padding(24)
-                        }
-                        ForEach(Array(layout.rows(page: state.dashboardPage).enumerated()), id: \.offset) { _, row in
-                            HStack(spacing: 8) {
-                                ForEach(row) { tile in
-                                    Button { settings(tile.widget) } label: {
-                                        DashboardIcon(tile: tile, unit: unit, highlighted: hovered == tile.widget,
-                                                      showsLabel: state.experience.libraryLabels)
-                                    }
-                                    .buttonStyle(NotchButtonStyle(radius: 13))
-                                    .accessibilityLabel(tile.widget.title)
-                                    .help(tile.widget.title)
-                                    .contextMenu {
-                                        if state.homeLayout.contains(tile.widget) {
-                                            Button("Remove from Home") { state.setOnHome(tile.widget, included: false) }
-                                        } else {
-                                            Button("Add to Home") { state.setOnHome(tile.widget, included: true) }
-                                        }
-                                        Button("Widget Settings") { settings(tile.widget) }
-                                    }
-                                    .onHover { inside in
-                                        if inside { hovered = tile.widget }
-                                        else if hovered == tile.widget { hovered = nil }
-                                    }
-                                    .animation(reduceMotion ? nil : NotchMotion.hover, value: hovered)
-                                }
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                    }
-                    .padding(.bottom, 4)
-                }
-                .scrollIndicators(.hidden)
-                .id(state.dashboardPage)
-                .transition(.opacity)
-            }
-            .animation(reduceMotion || state.experience.reduceMotion ? nil : NotchDesign.routeMotion, value: state.dashboardPage)
-            .simultaneousGesture(DragGesture(minimumDistance: 36).onEnded { gesture in
-                let move = gesture.translation
-                guard state.experience.navigationGestures, abs(move.width) > 1.7 * abs(move.height) else { return }
-                state.dashboardPage = min(DashboardLayout.pageCount - 1,
-                                          max(0, state.dashboardPage + (move.width < 0 ? 1 : -1)))
-            })
-            HStack(spacing: 3) {
-                ForEach(0..<DashboardLayout.pageCount, id: \.self) { page in
-                    Button { state.dashboardPage = page } label: {
-                        Capsule().fill(.white.opacity(page == state.dashboardPage ? 0.83 : 0.25))
-                            .frame(width: page == state.dashboardPage ? 9 : 4, height: 4)
-                            .frame(width: 18, height: 11)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Dashboard page \(page + 1)")
-                    .accessibilityAddTraits(page == state.dashboardPage ? .isSelected : [])
-                }
-            }
-        }
-    }
-}
-
-struct DashboardEditor: View {
-    @State var draft: DashboardLayout
-    @State var page: Int
-    let cancel: () -> Void
-    let save: (DashboardLayout) -> Void
-    @State private var query = ""
-    @State private var category = "All"
-    @State private var blocked = false
-    @State private var confirmReset = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Widgets").font(.title3.weight(.semibold))
-                Spacer()
-                Picker("Page", selection: $page) {
-                    ForEach(0..<DashboardLayout.pageCount, id: \.self) { Text("Page \($0 + 1)").tag($0) }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 202)
-            }
-            ScrollView {
-                VStack {
-                    ForEach(Array(draft.rows(page: page).enumerated()), id: \.offset) { _, row in
-                        HStack(spacing: 8) {
-                            ForEach(row) { tile in
-                                DashboardIcon(tile: tile)
-                                    .overlay(alignment: .topTrailing) {
-                                        Button { draft.resize(tile.widget, page: page) } label: {
-                                            Image(systemName: tile.wide ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                                                .font(.caption2)
-                                        }.buttonStyle(.borderless).help("Change tile width")
-                                    }
-                                    .draggable(tile.widget.rawValue)
-                                    .dropDestination(for: String.self) { values, _ in place(values.first, before: tile.widget) }
-                                    .contextMenu {
-                                        Button("Remove") { draft.remove(tile.widget) }
-                                        ForEach(0..<DashboardLayout.pageCount, id: \.self) { target in
-                                            Button("Move to page \(target + 1)") {
-                                                blocked = !draft.place(tile.widget, page: target)
-                                            }.disabled(target == page)
-                                        }
-                                    }
-                            }
-                        }
-                    }
-                    Text("Drop a widget here").font(.caption).foregroundStyle(muted)
-                        .frame(maxWidth: .infinity, minHeight: 26)
-                        .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
-                        .dropDestination(for: String.self) { values, _ in place(values.first) }
-                }.padding(8)
-            }
-            .frame(height: 193)
-            .foregroundStyle(paper)
-            .background(ink, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            HStack {
-                TextField("Search widgets", text: $query)
-                Picker("Category", selection: $category) {
-                    ForEach(["All", "Media", "Productivity", "System", "Automation", "Utilities"], id: \.self) { Text($0) }
-                }.fixedSize()
-            }
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 137))]) {
-                    ForEach(DashboardWidget.visibleCases.filter {
-                        (category == "All" || $0.category == category) &&
-                            (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query))
-                    }) { widget in
-                        Button { _ = place(widget.rawValue) } label: {
-                            HStack(spacing: 7) {
-                                Image(systemName: widget.icon)
-                                    .foregroundStyle(widget.tint)
-                                    .frame(width: 18)
-                                Text(widget.title).lineLimit(1)
-                            }
-                            .font(.system(size: 12, weight: .medium))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .buttonStyle(.borderless)
-                        .padding(6)
-                        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 7))
-                        .draggable(widget.rawValue)
-                    }
-                }
-            }
-            HStack {
-                Menu("Presets") {
-                    Button("Standard") { draft = .standard; blocked = false }
-                    Button("Essentials") { draft = .essentials; blocked = false }
-                }.fixedSize()
-                Button("Reset…") { confirmReset = true }
-                    .confirmationDialog("Reset the dashboard draft?", isPresented: $confirmReset) {
-                        Button("Reset", role: .destructive) { draft = .standard; blocked = false }
-                    } message: {
-                        Text("Choose Done to save the reset.")
-                    }
-                if blocked { Text("Page is full").font(.caption).foregroundStyle(.secondary) }
-                Spacer()
-                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
-                Button("Done") { save(draft) }.keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(18)
-        .frame(width: 552, height: 427)
-    }
-
-    private func place(_ value: String?, before: DashboardWidget? = nil) -> Bool {
-        guard let value, let widget = DashboardWidget(rawValue: value) else { return false }
-        if widget == before { return true }
-        let placed = draft.place(widget, page: page, before: before)
-        blocked = !placed
-        return placed
     }
 }

@@ -49,18 +49,17 @@ enum WeatherUnit: String, Codable, CaseIterable, Identifiable {
     /// Formats a canonical Celsius temperature for display, rounding to nearest whole degree and avoiding "-0".
     func format(celsius: Double, includeUnit: Bool = true, locale: Locale = .current) -> String {
         let converted = convert(celsius: celsius, locale: locale)
-        let rounded = Int(converted.rounded())
+        guard let rounded = Int(exactly: converted.rounded()) else { return "—" }
         let suffix = includeUnit ? (resolvedIsFahrenheit(locale: locale) ? "°F" : "°C") : "°"
         return "\(rounded)\(suffix)"
     }
 
     /// Formats wind speed stored canonically in km/h.
     func formatWind(kmh: Double, locale: Locale = .current) -> String {
-        if resolvedIsFahrenheit(locale: locale) {
-            let mph = Int((kmh * 0.621371).rounded())
-            return "\(mph) mph"
-        }
-        return "\(Int(kmh.rounded())) km/h"
+        let usesImperial = resolvedIsFahrenheit(locale: locale)
+        let speed = usesImperial ? kmh * 0.621371 : kmh
+        guard let value = Int(exactly: speed.rounded()), value >= 0 else { return "—" }
+        return "\(value) \(usesImperial ? "mph" : "km/h")"
     }
 }
 
@@ -173,7 +172,7 @@ enum WeatherError: Error, Equatable {
 
     var message: String {
         switch self {
-        case .offline: "Offline — showing saved data if available."
+        case .offline: "No internet connection."
         case .unavailable: "Weather service is temporarily unavailable."
         case .invalidResponse: "Received an unreadable weather response."
         case .locationDenied: "Location access is off. Enable it in System Settings or search for a city."
@@ -186,6 +185,9 @@ enum WeatherError: Error, Equatable {
 
 @MainActor
 final class WeatherStore: ObservableObject {
+    @Published var searchText = ""
+    @Published var showingSearch = false
+
     typealias DataFetcher = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
     struct City: Codable, Identifiable, Equatable {
@@ -293,12 +295,12 @@ final class WeatherStore: ObservableObject {
 
             func upcoming(after reference: Date = .now, limit: Int = 12) -> [Hour] {
                 let count = min(time.count, temperature_2m.count, weather_code.count)
-                let floor = reference.addingTimeInterval(-1800)
+                let floor = reference.addingTimeInterval(-3600)
                 var items: [Hour] = []
                 items.reserveCapacity(min(limit, count))
                 for index in 0..<count {
                     let date = Date(timeIntervalSince1970: time[index])
-                    guard date >= floor,
+                    guard date > floor,
                           let temperature = temperature_2m[index],
                           let code = weather_code[index] else { continue }
                     let daylight = is_day.flatMap { index < $0.count ? $0[index] : nil } ?? 1
@@ -348,6 +350,7 @@ final class WeatherStore: ObservableObject {
     private var requestTask: Task<Void, Never>?
     private var requestGeneration = 0
     private var locationHelper: LocationResolver?
+    private var locationRequest: UUID?
 
     @Published var unit: WeatherUnit {
         didSet {
@@ -366,10 +369,27 @@ final class WeatherStore: ObservableObject {
     @Published private(set) var isShowingCachedData = false
     @Published private(set) var results: [City] = []
     @Published private(set) var busy = false
+    @Published private(set) var searching = false
     @Published private(set) var locating = false
     @Published private(set) var error: WeatherError?
 
     var message: String? { error?.message }
+    var isForecastStale: Bool {
+        guard let lastUpdated, current != nil else { return false }
+        return isShowingCachedData || nowProvider().timeIntervalSince(lastUpdated) >= 600
+    }
+
+    var temperatureRange: String? {
+        guard let highCelsius, let lowCelsius else { return nil }
+        return "H \(formatTemperature(celsius: highCelsius, includeUnit: false))  L \(formatTemperature(celsius: lowCelsius, includeUnit: false))"
+    }
+
+    var accessibilitySummary: String {
+        guard let current else { return message ?? (city == nil ? "Choose a city" : "Weather unavailable") }
+        return [formatTemperature(celsius: current.temperatureCelsius), current.condition.title,
+                temperatureRange, isForecastStale ? "Last available forecast" : nil]
+            .compactMap { $0 }.joined(separator: ", ")
+    }
 
     init(defaults: UserDefaults = .standard,
          fetcher: @escaping DataFetcher = { request in try await URLSession.shared.data(for: request) },
@@ -396,11 +416,21 @@ final class WeatherStore: ObservableObject {
     }
 
     func clearSearch() {
+        cancelSearch()
         results = []
         if error == .noMatchingCities || error == .searchFailed { error = nil }
     }
 
+    func cancelSearch() {
+        guard searching else { return }
+        requestGeneration += 1
+        requestTask?.cancel()
+        searching = false
+        busy = false
+    }
+
     func clearCity() {
+        cancelLocation()
         requestGeneration += 1
         requestTask?.cancel()
         city = nil
@@ -414,6 +444,7 @@ final class WeatherStore: ObservableObject {
         isShowingCachedData = false
         results = []
         error = nil
+        searching = false
         busy = false
         defaults.removeObject(forKey: WeatherDefaultsKey.city)
     }
@@ -421,11 +452,13 @@ final class WeatherStore: ObservableObject {
     func search(_ query: String) {
         let name = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard name.count >= 2 else { return }
+        cancelLocation()
         requestGeneration += 1
         let generation = requestGeneration
         results = []
         error = nil
         busy = true
+        searching = true
         requestTask?.cancel()
         requestTask = Task { [weak self] in
             guard let self else { return }
@@ -441,11 +474,15 @@ final class WeatherStore: ObservableObject {
                 guard !Task.isCancelled, self.requestGeneration == generation else { return }
                 self.error = Self.isOffline(error) ? .offline : .searchFailed
             }
-            if self.requestGeneration == generation { self.busy = false }
+            if self.requestGeneration == generation {
+                self.searching = false
+                self.busy = false
+            }
         }
     }
 
     func select(_ city: City) {
+        cancelLocation()
         requestGeneration += 1
         requestTask?.cancel()
         self.city = city
@@ -468,13 +505,17 @@ final class WeatherStore: ObservableObject {
 
     func useCurrentLocation() {
         guard !locating else { return }
+        clearSearch()
         error = nil
         locating = true
+        let request = UUID()
+        locationRequest = request
         let helper = LocationResolver { [weak self] outcome in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.locationRequest == request else { return }
                 self.locating = false
                 self.locationHelper = nil
+                self.locationRequest = nil
                 switch outcome {
                 case .success(let city):
                     self.select(city)
@@ -485,6 +526,22 @@ final class WeatherStore: ObservableObject {
         }
         locationHelper = helper
         helper.request()
+    }
+
+    func cancelLocation() {
+        guard locationRequest != nil else { return }
+        locationRequest = nil
+        locationHelper?.cancel()
+        locationHelper = nil
+        locating = false
+    }
+
+    func refreshWhileVisible() async {
+        while !Task.isCancelled {
+            refresh()
+            do { try await Task.sleep(for: .seconds(60)) }
+            catch { return }
+        }
     }
 
     func refresh(force: Bool = false) {
@@ -498,6 +555,7 @@ final class WeatherStore: ObservableObject {
         let generation = requestGeneration
         let targetCityID = city.id
         error = nil
+        searching = false
         busy = true
         requestTask?.cancel()
         requestTask = Task { [weak self] in
@@ -585,6 +643,7 @@ private final class LocationResolver: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private let geocoder = CLGeocoder()
     private let completion: (Result<WeatherStore.City, WeatherError>) -> Void
+    private var requestedLocation = false
     private var finished = false
 
     init(completion: @escaping (Result<WeatherStore.City, WeatherError>) -> Void) {
@@ -597,8 +656,9 @@ private final class LocationResolver: NSObject, CLLocationManagerDelegate {
     func request() {
         switch manager.authorizationStatus {
         case .authorized, .authorizedAlways:
-            manager.requestLocation()
+            requestCoordinates()
         case .notDetermined:
+            NSApp.activate()
             manager.requestWhenInUseAuthorization()
         case .denied, .restricted:
             finish(.failure(.locationDenied))
@@ -610,7 +670,7 @@ private final class LocationResolver: NSObject, CLLocationManagerDelegate {
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         switch manager.authorizationStatus {
         case .authorized, .authorizedAlways:
-            manager.requestLocation()
+            requestCoordinates()
         case .denied, .restricted:
             finish(.failure(.locationDenied))
         case .notDetermined:
@@ -652,9 +712,20 @@ private final class LocationResolver: NSObject, CLLocationManagerDelegate {
 
     private func finish(_ result: Result<WeatherStore.City, WeatherError>) {
         guard !finished else { return }
+        cancel()
+        completion(result)
+    }
+
+    private func requestCoordinates() {
+        guard !requestedLocation, !finished else { return }
+        requestedLocation = true
+        manager.requestLocation()
+    }
+
+    func cancel() {
         finished = true
         manager.delegate = nil
-        completion(result)
+        geocoder.cancelGeocode()
     }
 }
 
@@ -683,12 +754,10 @@ struct NotchWeatherView: View {
     @ObservedObject var store: WeatherStore
     var embedded = false
     @Environment(\.notchMotionReduced) private var reduceMotion
-    @State private var query = ""
-    @State private var showingSearch = false
     @FocusState private var searchFocused: Bool
 
     private var showsSearchField: Bool {
-        showingSearch || store.city == nil || !store.results.isEmpty
+        store.showingSearch || store.city == nil || !store.results.isEmpty
     }
 
     var body: some View {
@@ -700,13 +769,11 @@ struct NotchWeatherView: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
-            if let message = store.message, (store.current == nil || store.error == .offline || store.error == .noMatchingCities || store.error == .searchFailed || store.error == .locationDenied || store.error == .locationUnavailable) {
+            if let message = store.message {
                 HStack(spacing: 5) {
                     Image(systemName: store.error == .offline ? "wifi.slash" : "exclamationmark.triangle.fill")
                         .font(.system(size: 10))
-                    Text(message)
-                        .font(.system(size: 10.5))
-                        .lineLimit(2)
+                    Text(message).font(NotchDesign.supporting)
                 }
                 .foregroundStyle(store.error == .offline ? Color.white.opacity(0.68) : peach)
             }
@@ -723,8 +790,8 @@ struct NotchWeatherView: View {
             } else if store.busy || store.locating {
                 VStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text(store.locating ? "Finding your location…" : "Loading weather…")
-                        .font(.system(size: 11.5))
+                    Text(store.locating ? "Finding your location…" : store.searching ? "Searching cities…" : "Loading weather…")
+                        .font(NotchDesign.supporting)
                         .foregroundStyle(muted)
                 }
                 .frame(maxWidth: .infinity, minHeight: 96)
@@ -760,7 +827,7 @@ struct NotchWeatherView: View {
         .modifier(EmbeddedCardModifier(enabled: embedded))
         .animation(reduceMotion ? nil : NotchMotion.selection, value: showsSearchField)
         .animation(reduceMotion ? nil : NotchMotion.selection, value: store.results.count)
-        .task { store.refresh() }
+        .task { await store.refreshWhileVisible() }
     }
 
     private var header: some View {
@@ -772,10 +839,11 @@ struct NotchWeatherView: View {
                 Text(store.city?.name ?? "Choose location")
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
-                if store.isShowingCachedData {
-                    Text("Cached")
-                        .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.72))
+                if store.isForecastStale, let updated = store.lastUpdated {
+                    Text("Last updated \(updated, style: .relative) ago")
+                        .font(NotchDesign.caption)
+                        .foregroundStyle(NotchDesign.secondaryText)
+                        .lineLimit(1)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1.5)
                         .background(.white.opacity(0.11), in: Capsule())
@@ -789,11 +857,11 @@ struct NotchWeatherView: View {
             headerButton(showsSearchField ? "Close search" : "Search city",
                          symbol: showsSearchField && store.city != nil ? "xmark" : "magnifyingglass") {
                 if showsSearchField && store.city != nil {
-                    showingSearch = false
-                    query = ""
+                    store.showingSearch = false
+                    store.searchText = ""
                     store.clearSearch()
                 } else {
-                    showingSearch = true
+                    store.showingSearch = true
                     searchFocused = true
                 }
             }
@@ -810,11 +878,11 @@ struct NotchWeatherView: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.82))
+                    .foregroundStyle(paper)
                 .frame(width: 22, height: 22)
                 .background(.white.opacity(0.09), in: Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NotchButtonStyle(radius: 11))
         .accessibilityLabel(label)
         .help(label)
     }
@@ -825,13 +893,13 @@ struct NotchWeatherView: View {
                 .font(.system(size: 10.5))
                 .foregroundStyle(.white.opacity(0.55))
             ZStack(alignment: .leading) {
-                if query.isEmpty {
+                if store.searchText.isEmpty {
                     Text("Search city…")
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.50))
                         .allowsHitTesting(false)
                 }
-                TextField("", text: $query)
+                TextField("", text: $store.searchText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
                     .foregroundStyle(.white)
@@ -839,9 +907,9 @@ struct NotchWeatherView: View {
                     .onSubmit(performSearch)
                     .accessibilityLabel("Search city")
             }
-            if !query.isEmpty {
+            if !store.searchText.isEmpty {
                 Button {
-                    query = ""
+                    store.searchText = ""
                     store.clearSearch()
                 } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -850,7 +918,7 @@ struct NotchWeatherView: View {
                 }
                 .buttonStyle(.plain)
             }
-            if query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 {
+            if store.searchText.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 {
                 Button("Go", action: performSearch)
                     .buttonStyle(.plain)
                     .font(.system(size: 10.5, weight: .semibold))
@@ -871,8 +939,8 @@ struct NotchWeatherView: View {
                 ForEach(store.results) { candidate in
                     Button {
                         store.select(candidate)
-                        query = ""
-                        showingSearch = false
+                        store.searchText = ""
+                        store.showingSearch = false
                     } label: {
                         HStack(spacing: 8) {
                             VStack(alignment: .leading, spacing: 1) {
@@ -925,11 +993,8 @@ struct NotchWeatherView: View {
                     .foregroundStyle(.white.opacity(0.65))
                     .monospacedDigit()
                     .lineLimit(1)
-                if let high = store.highCelsius, let low = store.lowCelsius {
-                    Text("H:\(store.formatTemperature(celsius: high, includeUnit: false))  L:\(store.formatTemperature(celsius: low, includeUnit: false))")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.76))
-                        .monospacedDigit()
+                if let range = store.temperatureRange {
+                    Text(range).font(NotchDesign.reading).foregroundStyle(NotchDesign.secondaryText)
                 } else if let region = city.regionLabel {
                     Text(region)
                         .font(.system(size: 10))
@@ -938,17 +1003,22 @@ struct NotchWeatherView: View {
                 }
             }
         }
+        .padding(10)
+        .background(current.condition.surfaceTint.opacity(0.14),
+                    in: RoundedRectangle(cornerRadius: NotchDesign.cardRadius, style: .continuous))
     }
 
     private var hourlyStrip: some View {
         let showsPrecip = store.hours.contains { ($0.precipitationProbability ?? 0) >= 20 }
         return ScrollView(.horizontal) {
             HStack(spacing: 4) {
-                ForEach(Array(store.hours.enumerated()), id: \.element.id) { index, hour in
+                ForEach(store.hours) { hour in
+                    let age = Date.now.timeIntervalSince(hour.time)
+                    let isCurrent = (0..<3600).contains(age)
                     VStack(spacing: 4) {
-                        Text(index == 0 ? "Now" : hourLabel(hour.time))
-                            .font(.system(size: 9.5, weight: index == 0 ? .semibold : .medium))
-                            .foregroundStyle(index == 0 ? .white : .white.opacity(0.64))
+                        Text(isCurrent ? "Now" : hourLabel(hour.time))
+                            .font(.system(size: 9.5, weight: isCurrent ? .semibold : .medium))
+                            .foregroundStyle(isCurrent ? paper : muted)
                             .lineLimit(1)
                         WeatherSymbolView(condition: hour.condition, size: 15)
                             .frame(height: 17)
@@ -971,7 +1041,7 @@ struct NotchWeatherView: View {
                     }
                     .frame(width: 44)
                     .padding(.vertical, 5)
-                    .background(index == 0 ? .white.opacity(0.08) : .clear,
+                    .background(isCurrent ? NotchDesign.card : .clear,
                                 in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
             }
@@ -1018,7 +1088,7 @@ struct NotchWeatherView: View {
     }
 
     private func performSearch() {
-        store.search(query)
+        store.search(store.searchText)
     }
 }
 

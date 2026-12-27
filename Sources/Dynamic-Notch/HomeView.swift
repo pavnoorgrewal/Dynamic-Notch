@@ -28,6 +28,10 @@ struct HomeView: View {
             state.reminders.setVisible(visible, from: .home)
         }
         .onDisappear { state.reminders.setVisible(false, from: .home) }
+        .task(id: state.expanded && state.route == .home && state.homeLayout.contains(.weather)) {
+            guard state.expanded, state.route == .home, state.homeLayout.contains(.weather) else { return }
+            await state.weather.refreshWhileVisible()
+        }
     }
 }
 
@@ -104,14 +108,19 @@ private struct HomeTileView: View {
 
     var body: some View {
         Group {
-            if tile.size == .small {
+            if tile.size == .small && tile.widget == .weather {
+                SmallWeather(weather: state.weather, open: open)
+            } else if tile.size == .small {
                 smallTile
             } else {
                 switch tile.widget {
                 case .media: HomeNowPlaying(media: state.media,
                                             artworkTint: state.advanced.options.artworkTint,
                                             baseTint: state.experience.accentColor, openDetail: state.showDetail)
-                case .agenda, .month: HomeCalendar(agenda: state.agenda, wide: tile.size == .wide, open: open, openComposer: { state.showDetail(.newEvent) })
+                case .agenda, .month:
+                    HomeCalendar(agenda: state.agenda, wide: tile.size == .wide, open: open,
+                                 openComposer: { state.showDetail(.newEvent) },
+                                 openEvent: { state.showDetail(.event($0)) })
                 case .focus, .timer: timer
                 case .weather: HomeWeather(weather: state.weather, open: open)
                 case .notes: HomeNotes(workspace: state.workspace, open: open)
@@ -146,11 +155,16 @@ private struct HomeTileView: View {
         Button(action: open) {
             Group {
                 if tile.widget == .camera {
-                    DashboardGlyph(widget: .camera, side: 40)
+                    VStack(spacing: 3) {
+                        Image(systemName: "camera.fill").font(.system(size: 15, weight: .medium))
+                        Text("Camera").font(.system(size: 9, weight: .semibold))
+                    }
+                    .foregroundStyle(NotchDesign.camera)
                 } else {
                     VStack(spacing: 3) {
                         if tile.widget == .focus || tile.widget == .timer {
-                            Image(systemName: tile.widget.icon).font(.system(size: 12, weight: .semibold))
+                            tile.widget.tint.frame(width: 16, height: 15)
+                                .mask { Image(systemName: tile.widget.icon).font(.system(size: 12, weight: .semibold)) }
                             Text(state.timeText).contentTransition(.numericText())
                         } else {
                             Image(systemName: tile.widget.icon).font(.system(size: 15, weight: .semibold))
@@ -247,11 +261,10 @@ private struct HomeCalendar: View {
     let wide: Bool
     let open: () -> Void
     let openComposer: () -> Void
+    let openEvent: (String) -> Void
     @Environment(\.notchMotionReduced) private var reduceMotion
 
-    private var showsSelectedDay: Bool { !agenda.today }
-    private var headerDate: Date { showsSelectedDay ? agenda.date : .now }
-    private var displayedEvents: [AgendaEvent] { showsSelectedDay ? agenda.events : agenda.upcoming }
+    private var displayedEvents: [AgendaEvent] { agenda.events }
 
     var body: some View {
         let monthWidth: CGFloat = wide ? 164 : 146
@@ -259,7 +272,7 @@ private struct HomeCalendar: View {
         HStack(alignment: .top, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 CalendarHeaderView(
-                    date: headerDate,
+                    date: agenda.date,
                     compact: true,
                     onDateTap: open,
                     showAdd: agenda.connected,
@@ -292,7 +305,7 @@ private struct HomeCalendar: View {
                         .padding(.top, 2)
                     Spacer(minLength: 0)
                 } else if displayedEvents.isEmpty {
-                    Text(showsSelectedDay ? "No events on this day" : "No upcoming events")
+                    Text("No events on this day")
                         .font(.system(size: 10))
                         .foregroundStyle(muted)
                         .padding(.top, 2)
@@ -303,16 +316,12 @@ private struct HomeCalendar: View {
                             ForEach(displayedEvents) { event in
                                 CalendarEventCard(
                                     event: event,
-                                    displayDay: showsSelectedDay ? agenda.date : .now,
+                                    displayDay: agenda.date,
                                     useCalendarColors: agenda.useCalendarColors,
                                     showTimes: agenda.showEventTimes,
                                     compact: true,
                                     useRing: true,
-                                    relativeToUpcoming: !showsSelectedDay,
-                                    onTap: {
-                                        agenda.selectDate(event.start)
-                                        open()
-                                    }
+                                    onTap: { openEvent(event.id) }
                                 )
                             }
                         }
@@ -353,8 +362,7 @@ private struct HomeCalendar: View {
                     withAnimation(reduceMotion ? nil : NotchMotion.selection) {
                         agenda.goToToday()
                     }
-                },
-                onHeaderTap: open
+                }
             )
             .frame(width: monthWidth, alignment: .topLeading)
             .frame(maxHeight: .infinity, alignment: .topLeading)
@@ -363,30 +371,46 @@ private struct HomeCalendar: View {
     }
 }
 
+private struct SmallWeather: View {
+    @ObservedObject var weather: WeatherStore
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            VStack(spacing: 3) {
+                if let current = weather.current {
+                    WeatherSymbolView(condition: current.condition, size: 14)
+                    Text(weather.formatTemperature(celsius: current.temperatureCelsius))
+                        .font(NotchDesign.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.8)
+                } else {
+                    Image(systemName: "cloud.sun").font(.system(size: 15)).foregroundStyle(NotchDesign.weather)
+                    Text("Weather").font(NotchDesign.caption).lineLimit(1).minimumScaleFactor(0.75)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background((weather.current?.condition.surfaceTint ?? NotchDesign.weather).opacity(0.15),
+                        in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        }
+        .buttonStyle(NotchButtonStyle(radius: 11))
+        .accessibilityLabel(weather.city?.name ?? "Weather")
+        .accessibilityValue(weather.accessibilitySummary)
+    }
+}
+
 private struct HomeWeather: View {
     @ObservedObject var weather: WeatherStore
     let open: () -> Void
-    @State private var hovering = false
 
     private var tint: Color {
-        weather.current?.condition.surfaceTint ?? Color(red: 0.36, green: 0.56, blue: 0.86)
+        weather.current?.condition.surfaceTint ?? NotchDesign.weather
     }
 
     var body: some View {
         Button(action: open) {
             ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [tint.opacity(hovering ? 0.28 : 0.20), tint.opacity(0.06)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .strokeBorder(.white.opacity(hovering ? 0.16 : 0.08), lineWidth: 0.65)
-                    }
+                RoundedRectangle(cornerRadius: NotchDesign.cardRadius, style: .continuous)
+                    .fill(tint.opacity(0.15))
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
@@ -398,6 +422,10 @@ private struct HomeWeather: View {
                             .foregroundStyle(.white.opacity(0.95))
                             .lineLimit(1)
                         Spacer(minLength: 2)
+                        if weather.isForecastStale {
+                            Image(systemName: "clock").font(NotchDesign.symbol).foregroundStyle(muted)
+                                .accessibilityHidden(true)
+                        }
                         if let current = weather.current {
                             WeatherSymbolView(condition: current.condition, size: 15)
                         } else {
@@ -411,24 +439,23 @@ private struct HomeWeather: View {
                     if let current = weather.current {
                         Spacer(minLength: 0)
                         Text(weather.formatTemperature(celsius: current.temperatureCelsius))
-                            .font(.system(size: 28, weight: .light, design: .rounded))
+                            .font(.system(size: 26, weight: .light, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(.white)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
-                        HStack(spacing: 5) {
+                        VStack(alignment: .leading, spacing: 1) {
                             Text(current.condition.title)
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(.white.opacity(0.78))
                                 .lineLimit(1)
-                            Spacer(minLength: 2)
-                            if let high = weather.highCelsius, let low = weather.lowCelsius {
-                                Text("H:\(weather.formatTemperature(celsius: high, includeUnit: false)) L:\(weather.formatTemperature(celsius: low, includeUnit: false))")
+                                .minimumScaleFactor(0.78)
+                            if let range = weather.temperatureRange {
+                                Text(range)
                                     .font(.system(size: 9.5, weight: .medium))
                                     .foregroundStyle(.white.opacity(0.68))
                                     .monospacedDigit()
                                     .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
                             }
                         }
                     } else if weather.busy {
@@ -446,78 +473,38 @@ private struct HomeWeather: View {
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(.white.opacity(0.72))
                             .lineLimit(1)
-                        Text(weather.city == nil ? "Click to search" : "Click to retry")
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.white.opacity(0.50))
-                            .lineLimit(1)
                     }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
             }
-            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: NotchDesign.cardRadius, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .buttonStyle(NotchButtonStyle(radius: NotchDesign.cardRadius))
         .help(weather.city.map { "Weather for \($0.label)" } ?? "Open Weather")
         .accessibilityLabel(weather.city?.name ?? "Weather")
-        .accessibilityValue(weather.current.map { "\(weather.formatTemperature(celsius: $0.temperatureCelsius)), \($0.condition.title)" } ?? "Not loaded")
-        .task { weather.refresh() }
+        .accessibilityValue(weather.accessibilitySummary)
     }
 }
 
 private struct HomeCamera: View {
     let open: () -> Void
-    @State private var hovering = false
 
     var body: some View {
         Button(action: open) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 0.56, green: 0.45, blue: 0.96).opacity(hovering ? 0.24 : 0.14),
-                                Color.white.opacity(hovering ? 0.08 : 0.04)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .strokeBorder(.white.opacity(hovering ? 0.16 : 0.08), lineWidth: 0.65)
-                    }
-
-                VStack(spacing: 6) {
-                    ZStack {
-                        Circle()
-                            .fill(.black.opacity(0.75))
-                            .overlay { Circle().strokeBorder(.white.opacity(0.24), lineWidth: 0.85) }
-                        Circle()
-                            .fill(
-                                RadialGradient(
-                                    colors: [Color(red: 0.72, green: 0.63, blue: 1.0), Color(red: 0.28, green: 0.22, blue: 0.66), .black],
-                                    center: .topLeading, startRadius: 1, endRadius: 20
-                                )
-                            )
-                            .padding(4)
-                        Circle()
-                            .fill(.white.opacity(0.88))
-                            .frame(width: 4, height: 4)
-                            .offset(x: -5, y: -5)
-                    }
+            VStack(spacing: 7) {
+                Image(systemName: "camera.fill")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(NotchDesign.camera)
                     .frame(width: 34, height: 34)
-
-                    Text("Camera")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.92))
-                }
+                    .background(NotchDesign.camera.opacity(0.13), in: Circle())
+                Text("Camera").font(NotchDesign.caption)
             }
-            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .dynamicNotchCard()
+            .contentShape(RoundedRectangle(cornerRadius: NotchDesign.cardRadius, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .buttonStyle(NotchButtonStyle(radius: NotchDesign.cardRadius))
         .help("Open Camera Mirror")
         .accessibilityLabel("Camera Mirror")
     }
@@ -565,14 +552,13 @@ private struct HomeSystem: View {
     let open: () -> Void
     var body: some View {
         TimelineView(.periodic(from: .now, by: 5)) { _ in
-            let stats = SystemStats.read()
             VStack(alignment: .leading, spacing: 8) {
-                HomeHeading("System Monitor", icon: "chart.xyaxis.line", action: open)
-                if let battery = stats.battery {
+                HomeHeading("System Monitor", icon: "chart.xyaxis.line", tint: NotchDesign.system, action: open)
+                if let battery = SystemStats.readBattery() {
                     Label("\(battery.percent)% battery", systemImage: battery.externalPower ? "bolt.fill" : "battery.75percent")
                         .font(.system(size: 12)).foregroundStyle(muted)
                 }
-                if let bytes = stats.memoryInUse {
+                if let bytes = SystemStats.usedMemory() {
                     Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .memory) + " RAM used")
                         .font(.system(size: 10)).foregroundStyle(muted)
                 }
@@ -612,8 +598,8 @@ private struct HomeAwake: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HomeHeading("Stay Awake", icon: "cup.and.saucer", tint: peach, action: open)
-            if let deadline = store.deadline, deadline > .now {
-                Text(timerInterval: Date.now...deadline, countsDown: true)
+            if let deadline = store.deadline {
+                Text(timerInterval: Date.now...max(.now, deadline), countsDown: true)
                     .font(.system(size: 18, design: .monospaced)).foregroundStyle(peach)
             } else {
                 Text(store.active ? "Indefinite" : "Off").font(.system(size: 11)).foregroundStyle(muted)

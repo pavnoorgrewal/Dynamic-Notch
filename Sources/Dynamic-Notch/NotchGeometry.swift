@@ -83,7 +83,20 @@ struct DisplayLayout {
     var availableWidth: CGFloat { 2 * min(center - screenFrame.minX, screenFrame.maxX - center) }
     var availableHeight: CGFloat { anchor - screenFrame.minY }
 
-    func frame(for presentation: NotchPresentation, metadataWidth: CGFloat = 0,
+    func hasSamePanelGeometry(as other: Self) -> Bool {
+        screenFrame == other.screenFrame && cameraArea == other.cameraArea &&
+            anchor == other.anchor && radius == other.radius && profile == other.profile &&
+            idleSize == other.idleSize && compactSize == other.compactSize
+    }
+
+    func chrome(in bounds: CGRect) -> NotchChrome {
+        // Give every route the same reveal distance so retargeting cannot reposition
+        // the dock or change the silhouette before the window frame moves.
+        NotchChrome(bounds: bounds, compactHeight: compactSize.height,
+                    expandedHeight: compactSize.height + 48, previewHeight: NotchInteraction.previewExtent)
+    }
+
+    func frame(for presentation: NotchPresentation,
                homeWidth: CGFloat? = nil, homeHeight: CGFloat? = nil,
                dropBoxHasFiles: Bool = true, compactTimerLong: Bool = false) -> NSRect {
         let compact: CGSize
@@ -94,13 +107,13 @@ struct DisplayLayout {
         }
         return Self.frame(for: presentation, center: center, anchor: anchor, availableWidth: availableWidth,
                    availableHeight: availableHeight, idleSize: idleSize, compactSize: compact,
-                   profile: profile, metadataWidth: metadataWidth, homeWidth: homeWidth, homeHeight: homeHeight,
+                   profile: profile, homeWidth: homeWidth, homeHeight: homeHeight,
                    dropBoxHasFiles: dropBoxHasFiles)
     }
 
     static func frame(for presentation: NotchPresentation, center: CGFloat, anchor: CGFloat,
                       availableWidth: CGFloat, availableHeight: CGFloat, idleSize: CGSize,
-                      compactSize: CGSize, profile: DisplayProfile, metadataWidth: CGFloat = 0,
+                      compactSize: CGSize, profile: DisplayProfile,
                       homeWidth: CGFloat? = nil, homeHeight: CGFloat? = nil,
                       dropBoxHasFiles: Bool = true) -> NSRect {
         func hoverSize(_ base: CGSize) -> CGSize {
@@ -115,7 +128,7 @@ struct DisplayLayout {
             size = hoverSize(base)
         case .mediaPreview:
             let hover = hoverSize(compactSize)
-            size = CGSize(width: max(hover.width, min(metadataWidth, hover.width + 72)),
+            size = CGSize(width: hover.width + NotchInteraction.previewWidth,
                           height: hover.height + NotchInteraction.previewHeight)
         case .detail(let detail):
             size = CGSize(width: detail.size.width * profile.widthScale,
@@ -179,6 +192,7 @@ struct NotchChrome {
     }
 
     var dockReveal: CGFloat { Self.ease((dockTravel - 20) / (Self.dockReserve - 20)) }
+    var dockIsVisible: Bool { dockReveal > 0.45 }
 
     var contentReveal: CGFloat { Self.ease((reveal - 0.18) / 0.78) }
 
@@ -203,7 +217,7 @@ struct NotchChrome {
 
     func contains(_ point: CGPoint, shape: DynamicNotchSilhouette, dockWidth: CGFloat, hover: Bool) -> Bool {
         if shape.path(in: surface).contains(point) { return true }
-        guard dockReveal > 0.45 else { return false }
+        guard dockIsVisible else { return false }
         let dock = dock(width: dockWidth)
         if Capsule().path(in: dock).contains(point) { return true }
         guard hover else { return false }
@@ -219,6 +233,8 @@ struct NotchChrome {
 }
 
 struct NotchFrameMotion {
+    typealias Sample = (frame: CGRect, velocity: CGSize, settled: Bool)
+
     private struct Axis {
         let start: CGFloat
         let end: CGFloat
@@ -234,47 +250,60 @@ struct NotchFrameMotion {
     let target: CGRect
     let startedAt: TimeInterval
     let kind: NotchMotion.TransitionKind
+    private let speed: Double
     private let spring: Spring
     private let width: Axis
     private let height: Axis
+    private var elapsed: TimeInterval = 0
+    private var lastFrameTime: TimeInterval
+
+    var rendered: Sample { sample(elapsed: elapsed) }
 
     init(from frame: CGRect, to target: CGRect, at now: TimeInterval, replacing previous: Self? = nil,
-         speed: Double = 1, kind: NotchMotion.TransitionKind? = nil,
-         acknowledgment: Bool = false, revealingMetadata: Bool = false) {
-        let inherited = previous?.sample(at: now, speed: speed)
+         speed: Double = 1, kind: NotchMotion.TransitionKind? = nil) {
+        let inherited = previous?.rendered.velocity ?? .zero
         let collapsing = target.height < frame.height && target.width <= frame.width
-        let resolvedKind: NotchMotion.TransitionKind = kind ?? {
-            if revealingMetadata { return .previewEnter }
-            if acknowledgment { return collapsing ? .hoverExit : .hoverEnter }
-            return collapsing ? .collapse : .expand
-        }()
+        let resolvedKind = kind ?? (collapsing ? .collapse : .expand)
         self.kind = resolvedKind
+        self.speed = speed
         let frequency = resolvedKind.frequency
-        let damping = 2 * frequency * resolvedKind.dampingRatio
-        spring = Spring(stiffness: frequency * frequency, damping: damping)
-        let widthVelocity = inherited?.velocity.width ?? 0
-        // Keep width monotonic while revealing hover acknowledgment or artwork metadata.
-        let distance = target.width - frame.width
-        let clampedVelocity = distance >= 0 ? min(max(0, widthVelocity), frequency * distance)
-            : max(min(0, widthVelocity), frequency * distance)
-        let useClamped = revealingMetadata || resolvedKind.preventsHorizontalContraction
-        width = Axis(start: frame.width, end: target.width, velocity: useClamped ? clampedVelocity : widthVelocity)
-        height = Axis(start: frame.height, end: target.height, velocity: inherited?.velocity.height ?? 0)
+        spring = Spring(stiffness: frequency * frequency, damping: 2 * frequency)
+        func velocity(_ inherited: CGFloat, from start: CGFloat, to end: CGFloat) -> CGFloat {
+            let limit = frequency * (end - start)
+            return min(max(inherited / speed, min(0, limit)), max(0, limit))
+        }
+        // Preserve compatible velocity. A critically damped axis stays between its
+        // endpoints when the inherited velocity is directed toward the new target and bounded by ω × distance.
+        width = Axis(start: frame.width, end: target.width,
+                     velocity: velocity(inherited.width, from: frame.width, to: target.width))
+        height = Axis(start: frame.height, end: target.height,
+                      velocity: velocity(inherited.height, from: frame.height, to: target.height))
         self.target = target
         startedAt = now
+        lastFrameTime = now
     }
 
-    func sample(at now: TimeInterval, speed: Double = 1)
-        -> (frame: CGRect, velocity: CGSize, settled: Bool) {
-        let elapsed = max(0, now - startedAt) * speed
+    mutating func advance(to timestamp: TimeInterval) -> Sample {
+        if timestamp > lastFrameTime {
+            elapsed += min(timestamp - lastFrameTime, NotchMotion.maximumFrameStep) * speed
+            lastFrameTime = timestamp
+        }
+        return rendered
+    }
+
+    func sample(at now: TimeInterval) -> Sample {
+        sample(elapsed: max(0, now - startedAt) * speed)
+    }
+
+    private func sample(elapsed: TimeInterval) -> Sample {
         let x = width.sample(spring: spring, seconds: elapsed)
         let y = height.sample(spring: spring, seconds: elapsed)
-        let settled = elapsed >= NotchMotion.maximumSpringTime ||
-            (abs(x.position - target.width) < 0.24 && abs(y.position - target.height) < 0.24 &&
-             abs(x.velocity) < 6 && abs(y.velocity) < 6)
+        let settled = elapsed >= kind.minimumDuration &&
+            abs(x.position - target.width) < 0.45 && abs(y.position - target.height) < 0.45 &&
+            abs(x.velocity) < 10 && abs(y.velocity) < 10
         let size = CGSize(width: max(1, x.position), height: max(1, y.position))
         return (settled ? target : CGRect(x: target.midX - size.width / 2, y: target.maxY - size.height,
                                           width: size.width, height: size.height),
-                settled ? .zero : CGSize(width: x.velocity, height: y.velocity), settled)
+                settled ? .zero : CGSize(width: x.velocity * speed, height: y.velocity * speed), settled)
     }
 }

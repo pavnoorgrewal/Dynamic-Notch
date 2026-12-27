@@ -11,8 +11,8 @@ enum CalendarDefaultsKey {
 
 enum CalendarStyle {
     /// Apple Calendar dark-mode coral-red accent used for weekdays, month labels, and day selection.
-    static let red = Color(red: 1.0, green: 0.345, blue: 0.335)
-    static let mutedRed = Color(red: 1.0, green: 0.345, blue: 0.335).opacity(0.60)
+    static let red = NotchDesign.calendar
+    static let mutedRed = red.opacity(0.60)
     static let fallback = Color(red: 0.44, green: 0.68, blue: 1.0)
     static let weekendText = Color.white.opacity(0.42)
     static let weekendHeader = Color.white.opacity(0.48)
@@ -231,7 +231,7 @@ enum CalendarGridMath {
     }
 
     static func timeLabel(for event: AgendaEvent, on day: Date, calendar: Calendar = .current,
-                          locale: Locale = .current) -> String {
+                          locale: Locale = .current, compact: Bool = false) -> String {
         if spansWholeDay(event, on: day, calendar: calendar) { return "All day" }
         let startOfDay = calendar.startOfDay(for: day)
         guard let nextDay = calendar.date(byAdding: .day, value: 1, to: startOfDay) else {
@@ -246,17 +246,8 @@ enum CalendarGridMath {
         if endsLater {
             return "Starts \(event.start.formatted(format))"
         }
+        if compact { return event.start.formatted(format) }
         return "\(event.start.formatted(format)) – \(event.end.formatted(format))"
-    }
-
-    static func compactTimeLabel(for event: AgendaEvent, relativeTo referenceDay: Date,
-                                 calendar: Calendar = .current, locale: Locale = .current) -> String {
-        if event.allDay { return "All day" }
-        let timeFormat = Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone).hour().minute().locale(locale)
-        let sameDay = calendar.isDate(event.start, inSameDayAs: referenceDay)
-        if sameDay { return event.start.formatted(timeFormat) }
-        let dayFormat = Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone).weekday(.abbreviated).locale(locale)
-        return "\(event.start.formatted(dayFormat)) \(event.start.formatted(timeFormat))"
     }
 
     static func eventDays(in month: Date, events: [AgendaEvent], calendar: Calendar = .current) -> Set<Date> {

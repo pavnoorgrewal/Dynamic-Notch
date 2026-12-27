@@ -144,7 +144,6 @@ struct CalendarEventCard: View {
     let showTimes: Bool
     var compact = false
     var useRing = false
-    var relativeToUpcoming = false
     var onTap: (() -> Void)? = nil
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
@@ -169,10 +168,7 @@ struct CalendarEventCard: View {
     }
 
     private var timeText: String {
-        if relativeToUpcoming {
-            return CalendarGridMath.compactTimeLabel(for: event, relativeTo: displayDay)
-        }
-        return CalendarGridMath.timeLabel(for: event, on: displayDay)
+        CalendarGridMath.timeLabel(for: event, on: displayDay, compact: compact)
     }
 
     var body: some View {
@@ -321,6 +317,34 @@ struct CalendarEventCard: View {
     }
 }
 
+struct CalendarTodayButton: View {
+    let visible: Bool
+    var compact = false
+    let action: () -> Void
+    @Environment(\.notchMotionReduced) private var reduceMotion
+
+    var body: some View {
+        Button(action: action) {
+            Text("Today")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(CalendarStyle.red)
+                .padding(.horizontal, 6)
+                .frame(height: compact ? 16 : 19)
+                .background(CalendarStyle.red.opacity(0.14), in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .frame(width: compact ? 40 : 44, alignment: .leading)
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(visible)
+        .disabled(!visible)
+        .accessibilityHidden(!visible)
+        .animation(reduceMotion ? nil : NotchMotion.hover, value: visible)
+        .help("Jump to Today")
+        .accessibilityLabel("Jump to Today")
+    }
+}
+
 struct CalendarMonthGrid: View {
     let displayedMonth: Date
     let selectedDate: Date
@@ -330,8 +354,7 @@ struct CalendarMonthGrid: View {
     var calendarRevision = 0
     let onSelectDate: (Date) -> Void
     let onShiftMonth: (Int) -> Void
-    let onJumpToday: () -> Void
-    var onHeaderTap: (() -> Void)? = nil
+    var onJumpToday: (() -> Void)? = nil
     @Namespace private var daySelection
     @Environment(\.notchMotionReduced) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -353,6 +376,11 @@ struct CalendarMonthGrid: View {
 
         VStack(alignment: .trailing, spacing: compact ? 2 : 5) {
             HStack(spacing: compact ? 2 : 3) {
+                if let onJumpToday {
+                    CalendarTodayButton(visible: !calendar.isDateInToday(selectedDate) ||
+                                        !calendar.isDate(.now, equalTo: displayedMonth, toGranularity: .month),
+                                        compact: compact, action: onJumpToday)
+                }
                 Spacer(minLength: 0)
                 CalendarChevronButton(title: "Previous month", symbol: "chevron.left",
                                       size: chevronSize, iconSize: compact ? 8 : 9.5) {
@@ -364,24 +392,14 @@ struct CalendarMonthGrid: View {
                     onShiftMonth(1)
                 }
                 .frame(width: chevronSize, height: chevronSize)
-                Button {
-                    if let onHeaderTap { onHeaderTap() }
-                    else { onJumpToday() }
-                } label: {
-                    Text(monthTitle)
-                        .font(.system(size: compact ? 10.5 : 12, weight: .bold))
-                        .monospacedDigit()
-                        .foregroundStyle(CalendarStyle.red)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .frame(width: labelWidth, alignment: .trailing)
-                        .padding(.vertical, 1)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .frame(width: labelWidth)
-                .help(onHeaderTap != nil ? "Open Calendar" : "Return to Today")
-                .accessibilityLabel(displayedMonth.formatted(.dateTime.month(.wide).year()) + (onHeaderTap != nil ? ". Open Calendar" : ". Return to Today"))
+                Text(monthTitle)
+                    .font(.system(size: compact ? 10.5 : 12, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundStyle(CalendarStyle.red)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .frame(width: labelWidth, alignment: .trailing)
+                    .accessibilityLabel(displayedMonth.formatted(.dateTime.month(.wide).year()))
             }
             .frame(height: compact ? 16 : 24)
 
@@ -545,17 +563,41 @@ struct CalendarEventDetailView: View {
     }
 }
 
+struct CalendarComposerDraft {
+    var title = ""
+    var date: Date
+    var startTime: Date
+    var minutes = 30
+    var allDay = false
+    var calendarID: String
+    var error: String?
+
+    @MainActor
+    init(agenda: AgendaStore, now: Date = .now, calendar: Calendar = .current) {
+        let writable = agenda.calendars.filter(\.writable)
+        calendarID = writable.first { $0.id == agenda.calendarID }?.id
+            ?? writable.first { $0.id == agenda.defaultCalendarID }?.id
+            ?? writable.first?.id ?? ""
+        if calendar.isDate(agenda.date, inSameDayAs: now) {
+            let minute = calendar.component(.minute, from: now)
+            let rounded = ((minute + 14) / 15) * 15
+            startTime = calendar.date(bySettingHour: calendar.component(.hour, from: now),
+                                      minute: 0, second: 0, of: now)?
+                .addingTimeInterval(Double(rounded * 60)) ?? now
+            date = now
+        } else {
+            date = agenda.date
+            startTime = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: date) ?? date
+        }
+    }
+}
+
 struct CalendarEventComposer: View {
     @ObservedObject var agenda: AgendaStore
     let cancel: () -> Void
     let saved: () -> Void
-    @State private var eventTitle = ""
-    @State private var eventDate = Date()
-    @State private var eventStartTime = Date()
-    @State private var eventMinutes = 30
-    @State private var allDay = false
-    @State private var destinationCalendar = ""
-    @State private var eventError: String?
+    @Binding var draft: CalendarComposerDraft
+    let back: () -> Void
     @FocusState private var titleFocused: Bool
 
     private var writableCalendars: [AgendaCalendar] {
@@ -563,27 +605,27 @@ struct CalendarEventComposer: View {
     }
 
     private var selectedCalendar: AgendaCalendar? {
-        writableCalendars.first { $0.id == destinationCalendar }
+        writableCalendars.first { $0.id == draft.calendarID }
     }
 
     private var combinedStart: Date {
         let calendar = Calendar.current
-        if allDay { return calendar.startOfDay(for: eventDate) }
-        let dayParts = calendar.dateComponents([.year, .month, .day], from: eventDate)
-        let timeParts = calendar.dateComponents([.hour, .minute], from: eventStartTime)
+        if draft.allDay { return calendar.startOfDay(for: draft.date) }
+        let dayParts = calendar.dateComponents([.year, .month, .day], from: draft.date)
+        let timeParts = calendar.dateComponents([.hour, .minute], from: draft.startTime)
         var merged = DateComponents()
         merged.year = dayParts.year
         merged.month = dayParts.month
         merged.day = dayParts.day
         merged.hour = timeParts.hour
         merged.minute = timeParts.minute
-        return calendar.date(from: merged) ?? eventDate
+        return calendar.date(from: merged) ?? draft.date
     }
 
     private var validEvent: Bool {
-        !eventTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        (allDay || (5...480).contains(eventMinutes)) &&
-        writableCalendars.contains { $0.id == destinationCalendar }
+        !draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        (draft.allDay || (5...480).contains(draft.minutes)) &&
+        writableCalendars.contains { $0.id == draft.calendarID }
     }
 
     var body: some View {
@@ -591,7 +633,7 @@ struct CalendarEventComposer: View {
             HStack(spacing: 6) {
                 CalendarCircleButton(title: "Back to Calendar", symbol: "chevron.left",
                                      diameter: 19, iconSize: 9,
-                                     fill: .white.opacity(0.10), action: cancel)
+                                     fill: .white.opacity(0.10), action: back)
                 Text("NEW EVENT")
                     .font(.system(size: 11.5, weight: .bold))
                     .foregroundStyle(CalendarStyle.red)
@@ -613,30 +655,30 @@ struct CalendarEventComposer: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 7) {
-                    TextField("Event title", text: $eventTitle)
+                    TextField("Event title", text: $draft.title)
                         .textFieldStyle(.roundedBorder)
                         .focused($titleFocused)
                         .onSubmit(saveEvent)
                         .accessibilityLabel("Event title")
 
                     HStack(spacing: 10) {
-                        DatePicker("Date", selection: $eventDate, displayedComponents: .date)
-                        if !allDay {
-                            DatePicker("Starts", selection: $eventStartTime, displayedComponents: .hourAndMinute)
+                        DatePicker("Date", selection: $draft.date, displayedComponents: .date)
+                        if !draft.allDay {
+                            DatePicker("Starts", selection: $draft.startTime, displayedComponents: .hourAndMinute)
                         }
                         Spacer(minLength: 0)
-                        Toggle("All-day", isOn: $allDay)
+                        Toggle("All-day", isOn: $draft.allDay)
                             .toggleStyle(.checkbox)
                             .fixedSize()
                     }
 
                     HStack(spacing: 10) {
-                        if !allDay {
-                            Stepper("\(eventMinutes) min", value: $eventMinutes, in: 5...480, step: 5)
+                        if !draft.allDay {
+                            Stepper("\(draft.minutes) min", value: $draft.minutes, in: 5...480, step: 5)
                                 .fixedSize()
                                 .accessibilityLabel("Duration")
-                                .accessibilityValue("\(eventMinutes) minutes")
-                            let end = combinedStart.addingTimeInterval(Double(eventMinutes * 60))
+                                .accessibilityValue("\(draft.minutes) minutes")
+                            let end = combinedStart.addingTimeInterval(Double(draft.minutes * 60))
                             Text("→ " + end.formatted(date: .omitted, time: .shortened))
                                 .font(.system(size: 11, weight: .medium))
                                 .monospacedDigit()
@@ -644,7 +686,7 @@ struct CalendarEventComposer: View {
                                 .fixedSize()
                         }
                         Spacer(minLength: 0)
-                        Picker("Calendar", selection: $destinationCalendar) {
+                        Picker("Calendar", selection: $draft.calendarID) {
                             if writableCalendars.isEmpty {
                                 Text("No writable calendar").tag("")
                             } else {
@@ -657,11 +699,11 @@ struct CalendarEventComposer: View {
                                 }
                             }
                         }
-                        .frame(maxWidth: allDay ? .infinity : 185)
+                        .frame(maxWidth: draft.allDay ? .infinity : 185)
                     }
 
-                    if let eventError {
-                        Text(eventError)
+                    if let error = draft.error {
+                        Text(error)
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(peach)
                             .fixedSize(horizontal: false, vertical: true)
@@ -691,43 +733,26 @@ struct CalendarEventComposer: View {
                     .buttonStyle(.borderless)
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.76))
-                    .keyboardShortcut(.cancelAction)
 
                 Spacer(minLength: 0)
             }
             .frame(height: 26)
         }
-        .onAppear {
-            eventTitle = ""
-            eventError = nil
-            let writable = writableCalendars
-            destinationCalendar = writable.first { $0.id == agenda.calendarID }?.id
-                ?? writable.first { $0.id == agenda.defaultCalendarID }?.id
-                ?? writable.first?.id ?? ""
-            if agenda.today {
-                let now = Date()
-                let calendar = Calendar.current
-                let minute = calendar.component(.minute, from: now)
-                let rounded = ((minute + 14) / 15) * 15
-                eventDate = now
-                eventStartTime = calendar.date(bySettingHour: calendar.component(.hour, from: now),
-                                               minute: 0, second: 0, of: now)?
-                    .addingTimeInterval(Double(rounded * 60)) ?? now
-            } else {
-                eventDate = agenda.date
-                eventStartTime = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: agenda.date) ?? agenda.date
+        .onAppear { titleFocused = true }
+        .onChange(of: writableCalendars.map(\.id), initial: true) { _, ids in
+            if !ids.contains(draft.calendarID) {
+                draft.calendarID = agenda.defaultCalendarID.flatMap { ids.contains($0) ? $0 : nil } ?? ids.first ?? ""
             }
-            titleFocused = true
         }
     }
 
     private func saveEvent() {
         guard validEvent else { return }
-        if agenda.create(title: eventTitle, start: combinedStart, duration: eventMinutes,
-                         allDay: allDay, calendarID: destinationCalendar) {
+        if agenda.create(title: draft.title, start: combinedStart, duration: draft.minutes,
+                         allDay: draft.allDay, calendarID: draft.calendarID) {
             saved()
         } else {
-            eventError = "Couldn’t save the event. Check the selected calendar."
+            draft.error = "Couldn’t save the event. Check the selected calendar."
         }
     }
 }

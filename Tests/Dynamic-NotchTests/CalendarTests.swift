@@ -6,6 +6,40 @@ import XCTest
 @testable import DynamicNotch
 
 final class CalendarTests: XCTestCase {
+    @MainActor func testSelectedDayRetainsOverlappingEventsAndSeparateOccurrences() throws {
+        let suite = "DynamicNotch.CalendarOccurrences." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let calendar = Calendar.current
+        let day = calendar.startOfDay(for: .now)
+        let tomorrow = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: day))
+        let dayAfter = try XCTUnwrap(calendar.date(byAdding: .day, value: 2, to: day))
+        let previous = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: day))
+        let longTitle = Array(repeating: "Recurring review with the editorial and production teams", count: 7)
+            .joined(separator: " ")
+        let first = day.addingTimeInterval(3600)
+        let second = tomorrow.addingTimeInterval(3600)
+        let access = FakeCalendarAccess()
+        access.events = [
+            .init(id: "multiday", title: "Conference", start: previous, end: dayAfter, allDay: true, meetingURL: nil),
+            .init(id: "recurrence|1", title: longTitle, start: first, end: first.addingTimeInterval(3600),
+                  allDay: false, meetingURL: nil),
+            .init(id: "overlap", title: "Overlapping appointment", start: first.addingTimeInterval(600),
+                  end: first.addingTimeInterval(2700), allDay: false, meetingURL: nil),
+            .init(id: "recurrence|2", title: longTitle, start: second, end: second.addingTimeInterval(3600),
+                  allDay: false, meetingURL: nil)
+        ]
+        let store = AgendaStore(access: access, defaults: defaults)
+        store.selectDate(tomorrow)
+        XCTAssertEqual(store.events.map(\.id), ["multiday", "recurrence|2"])
+        store.goToToday()
+        XCTAssertEqual(store.events.map(\.id), ["multiday", "recurrence|1", "overlap"])
+        XCTAssertEqual(store.events[1].title, longTitle)
+        XCTAssertTrue(store.create(title: longTitle, start: second, duration: 55, calendarID: "personal"))
+        XCTAssertEqual(store.events.first(where: { $0.calendarID == "personal" })?.title, longTitle)
+        XCTAssertEqual(store.events.first(where: { $0.calendarID == "personal" })?.color, NSColor.systemPurple.cgColor)
+    }
+
     func testMonthShiftAndGridStayFixedAtSixRowsAcrossYearBoundaries() {
         var gregorian = Calendar(identifier: .gregorian)
         gregorian.timeZone = TimeZone(secondsFromGMT: 0)!

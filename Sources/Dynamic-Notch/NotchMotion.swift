@@ -20,38 +20,30 @@ enum NotchMotion {
 
         var frequency: Double {
             switch self {
-            case .hoverEnter: 30.0      // ~195 ms settled (target 140–200 ms)
-            case .hoverExit: 27.0       // ~217 ms settled (target 160–220 ms)
-            case .previewEnter: 20.0    // ~270 ms settled (target 240–320 ms)
-            case .previewExit: 24.0     // ~244 ms settled (target 200–280 ms)
-            case .expand: 13.0          // ~375 ms settled (target 350–450 ms)
-            case .collapse: 19.0        // ~308 ms settled (target 280–380 ms)
-            case .routeSwitch: 15.0     // ~351 ms settled (target 320–420 ms)
-            case .calendarExpand: 15.0  // ~345 ms settled (target 320–420 ms)
-            case .detailEnter: 14.0
-            case .detailReturn: 17.0
-            case .liveActivity: 22.0    // ~240 ms settled
+            case .hoverEnter: 32
+            case .hoverExit: 28
+            case .previewEnter: 24
+            case .previewExit: 28
+            case .expand: 24
+            case .collapse: 29
+            case .routeSwitch, .calendarExpand, .detailEnter: 22
+            case .detailReturn: 25
+            case .liveActivity: 25
             }
         }
 
-        var dampingRatio: Double {
+        var minimumDuration: TimeInterval {
             switch self {
-            case .hoverEnter: 1.00
-            case .hoverExit: 1.00
-            case .previewEnter: 0.96
-            case .previewExit: 1.00
-            case .expand: 0.91          // Soft Dynamic Island settle (<0.2% overshoot)
-            case .collapse: 1.00        // Clean critically damped tuck
-            case .routeSwitch: 0.95
-            case .calendarExpand: 0.94
-            case .detailEnter: 0.94
-            case .detailReturn: 0.97
-            case .liveActivity: 0.95
+            case .hoverEnter: 0.14
+            case .hoverExit: 0.16
+            case .previewEnter: 0.24
+            case .previewExit: 0.20
+            case .expand, .detailEnter: 0.35
+            case .collapse: 0.28
+            case .routeSwitch, .calendarExpand: 0.32
+            case .detailReturn: 0.30
+            case .liveActivity: 0.16
             }
-        }
-
-        var preventsHorizontalContraction: Bool {
-            self == .previewEnter || self == .hoverEnter
         }
     }
 
@@ -66,6 +58,8 @@ enum NotchMotion {
         case (.expanded(let oldTab, _), .expanded(let newTab, _)):
             if oldTab == .agenda || newTab == .agenda { return .calendarExpand }
             return .routeSwitch
+        case let (.detail(child), .detail(parent)) where child.parent == .detail(parent):
+            return .detailReturn
         case (.expanded, .detail), (.detail, .detail):
             return .detailEnter
         case (.detail, .expanded):
@@ -86,10 +80,9 @@ enum NotchMotion {
     // Matching SwiftUI curves for content, navigation, and controls.
     static let route = Animation.smooth(duration: 0.36)
     static let detailContent = AnyTransition.asymmetric(
-        insertion: .opacity.combined(with: .offset(y: 4)).animation(.easeOut(duration: 0.16).delay(0.07)),
-        removal: .opacity.animation(.easeOut(duration: 0.10))
+        insertion: .opacity.animation(.smooth(duration: 0.23)),
+        removal: .opacity.animation(.smooth(duration: 0.21))
     )
-    static let calendarRoute = Animation.smooth(duration: 0.36)
     static let monthSwitch = Animation.smooth(duration: 0.19)
     static let soundOutput = Animation.spring(response: 0.27, dampingFraction: 0.92)
     static let selection = Animation.spring(response: 0.28, dampingFraction: 0.90)
@@ -99,9 +92,7 @@ enum NotchMotion {
     static let navigationPointerGrace: TimeInterval = 0.40
     static let artworkGrace: Duration = .milliseconds(220)
 
-    static let openingFrequency: CGFloat = CGFloat(TransitionKind.expand.frequency)
-    static let closingFrequency: CGFloat = CGFloat(TransitionKind.collapse.frequency)
-    static let maximumSpringTime: TimeInterval = 0.72
+    static let maximumFrameStep: TimeInterval = 1 / 30
 }
 
 private struct NotchIsClosingKey: EnvironmentKey {

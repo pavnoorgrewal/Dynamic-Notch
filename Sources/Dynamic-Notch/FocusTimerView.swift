@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension FocusMode {
-    static let timerTint = Color(red: 1, green: 0.59, blue: 0.19)
+    static let timerTint = NotchDesign.timer
     var tint: Color { Self.timerTint }
 }
 
@@ -18,6 +18,7 @@ struct FocusTimerView: View {
     private let tint = FocusMode.timerTint
 
     var body: some View {
+        let seconds = adjustable ? state.duration : state.remaining
         VStack(spacing: prominent ? 5 : 3) {
             FocusRuler(minutes: Binding(get: { state.duration / 60 }, set: state.setTimerMinutes),
                        color: tint, large: large, interactive: adjustable, scroll: scroll)
@@ -26,10 +27,8 @@ struct FocusTimerView: View {
             HStack(spacing: 5) {
                 Button {
                     if adjustable {
-                        let minute = scroll.selectedMinute(range: FocusSession.minutes, spacing: large ? 13 : 11,
-                                                           fallback: state.duration / 60)
                         scroll.selectionLocked = true
-                        state.setTimerMinutes(minute)
+                        state.setTimerMinutes(seconds / 60)
                     }
                     state.toggleTimer()
                 } label: {
@@ -49,16 +48,16 @@ struct FocusTimerView: View {
                     timerAction("Cancel timer", symbol: "xmark") { state.cancelTimer() }
                 }
                 Spacer(minLength: 2)
-                Text(String(format: "%d:%02d", state.remaining / 60, state.remaining % 60))
+                Text(String(format: "%d:%02d", seconds / 60, seconds % 60))
                     .font(.system(size: prominent ? 38 : 23, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(tint)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
-                    .contentTransition(reduceMotion || !state.timerRunning ? .identity : .numericText(value: Double(state.remaining)))
-                    .animation(reduceMotion || !state.timerRunning ? nil : .easeOut(duration: 0.14), value: state.remaining)
+                    .contentTransition(reduceMotion || !state.timerRunning ? .identity : .numericText(value: Double(seconds)))
+                    .animation(reduceMotion || !state.timerRunning ? nil : .easeOut(duration: 0.14), value: seconds)
                     .transaction { if adjustable { $0.animation = nil } }
-                    .accessibilityLabel("\(state.remaining / 60) minutes \(state.remaining % 60) seconds")
+                    .accessibilityLabel("\(seconds / 60) minutes \(seconds % 60) seconds")
             }
         }
         .padding(.horizontal, prominent ? 7 : 2)
@@ -66,7 +65,7 @@ struct FocusTimerView: View {
         .onChange(of: state.duration) { _, _ in
             NotchPerformance.signpost.emitEvent("Timer selection view updated")
         }
-        .onChange(of: adjustable) { _, enabled in scroll.selectionLocked = !enabled }
+        .onChange(of: adjustable, initial: true) { _, enabled in scroll.selectionLocked = !enabled }
     }
 
     private func timerAction(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {

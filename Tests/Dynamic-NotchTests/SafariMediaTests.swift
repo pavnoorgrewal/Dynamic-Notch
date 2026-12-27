@@ -98,6 +98,34 @@ final class SafariMediaTests: XCTestCase {
         }
     }
 
+    @MainActor func testSafariTransportUsesTheSelectedTabAndPreservesCommandOrder() async throws {
+        let suite = "DynamicNotch.SafariCommands." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "Notch.safariMedia")
+        let safari = track("Local test session", playing: true)
+        let sent = expectation(description: "Safari receives toggle and seek")
+        sent.expectedFulfillmentCount = 2
+        let lock = NSLock()
+        var delivered: [BrowserInstruction] = []
+        let store = MediaStore(defaults: defaults, running: { $0 == .safari }, run: { _ in (0, "") },
+                               musicCover: { _ in nil }, polls: false,
+                               safariProbe: { _, _ in .init(status: .ready, media: safari) },
+                               safariSend: { command in
+                                   lock.withLock { delivered.append(command) }
+                                   sent.fulfill()
+                                   return .init(status: .ready)
+                               })
+        store.refresh()
+        for _ in 0..<35 where !store.live { try await Task.sleep(for: .milliseconds(15)) }
+        XCTAssertTrue(store.send(.toggle))
+        XCTAssertFalse(store.send(.next))
+        store.seek(to: 33)
+        await fulfillment(of: [sent], timeout: 2)
+        XCTAssertEqual(lock.withLock { delivered }, [.init(id: safari.id, action: .toggle, position: nil),
+                                                    .init(id: safari.id, action: .seek, position: 33)])
+    }
+
     private func track(_ title: String, playing: Bool) -> BrowserPlayback {
         BrowserPlayback(id: UUID(), title: title, artist: "Creator", album: "", artwork: nil,
                         playing: playing, position: 20, duration: 100, rate: 1, seek: true)

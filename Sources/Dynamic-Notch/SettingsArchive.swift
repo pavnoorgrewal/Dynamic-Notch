@@ -87,8 +87,8 @@ struct SettingsArchive: Codable {
     }
 
     func isValid() -> Bool {
-        format == 1 && configuration.isValid && (home?.isValid ?? false) && library.isValid &&
-        dockOrder.count == DynamicNotchTab.allCases.count && Set(dockOrder) == Set(DynamicNotchTab.allCases) &&
+        format == 1 && configuration.isValid && (home?.isValid ?? true) && library.isValid &&
+        !dockOrder.isEmpty && Set(dockOrder).count == dockOrder.count &&
         (display?.utf8.count ?? 0) <= 128 &&
         values.allSatisfy { key, value in Self.rules[key].map { Self.permits(value, key: key, expected: $0) } ?? false }
     }
@@ -133,9 +133,10 @@ struct SettingsArchive: Codable {
             if !hideCalendar { state.advanced.options.experience.hiddenWidgets.remove(.agenda) }
         }
         state.advanced.options.experience.hiddenWidgets.subtract(DashboardWidget.removedWidgets)
-        state.homeLayouts = home?.migratingTimer().migratingCalendar().migratingRemovedWidgets() ?? HomeLayouts.load(nil, legacy: .standard)
-        state.dashboard = library.migratingTimer().migratingCalendar().migratingRemovedWidgets()
-        state.dashboardPage = 0
+        let migratedLibrary = library.migratingRemovedWidgets().migratingTimer().migratingCalendar()
+        state.homeLayouts = home?.migratingTimer().migratingCalendar().migratingRemovedWidgets()
+            ?? HomeLayouts.load(nil, legacy: migratedLibrary)
+        state.dashboard = migratedLibrary
         state.updateTabOrder(dockOrder)
         state.compactDock = defaults.bool(forKey: "Notch.compactDock")
         state.classicAppearance = defaults.bool(forKey: "Notch.classicAppearance")

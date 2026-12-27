@@ -17,6 +17,7 @@ struct ShelfView: View {
     @ObservedObject var state: DynamicNotchState
     var showsHeader = true
     @Environment(\.notchMotionReduced) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var confirmClear = false
 
     private var targeted: Bool { state.fileDragTargeted || state.shelfDropTargeted }
@@ -43,8 +44,7 @@ struct ShelfView: View {
                 .frame(height: ShelfMetrics.header)
             }
             dropArea
-                .padding(.top, showsHeader ? 0 : 2)
-                .padding(.bottom, showsHeader ? 8 : 4)
+                .padding(.bottom, showsHeader ? 7 : 4)
         }
         .confirmationDialog("Clear Drop Box references?", isPresented: $confirmClear) {
             Button("Clear Drop Box", role: .destructive, action: state.clearShelf)
@@ -52,16 +52,20 @@ struct ShelfView: View {
     }
 
     private var dropArea: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let shape = RoundedRectangle(cornerRadius: NotchDesign.cardRadius, style: .continuous)
+        return VStack(alignment: .leading, spacing: 5) {
             if state.files.isEmpty {
-                VStack(spacing: 6) {
+                VStack(spacing: 4) {
                     Image(systemName: "tray.and.arrow.down")
-                        .font(.system(size: 24, weight: .regular)).foregroundStyle(accent)
+                        .font(.system(size: 22, weight: .medium)).foregroundStyle(accent)
                         .accessibilityHidden(true)
                     Text(targeted ? "Release to add files" : "Drop files here")
-                        .font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                        .font(NotchDesign.heading).lineLimit(1)
                     Text(state.shelfMessage ?? "Drag them back out when you need them.")
-                        .font(.system(size: 10.5)).foregroundStyle(muted).lineLimit(1)
+                        .font(NotchDesign.supporting)
+                        .foregroundStyle(state.shelfMessage == nil ? muted : peach)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -76,29 +80,33 @@ struct ShelfView: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 if !instruction.isEmpty {
-                    Label(instruction, systemImage: targeted ? "tray.and.arrow.down" : state.shelfReceipt != nil ? "checkmark.circle" : "tray")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(state.shelfMessage == nil ? muted : peach)
-                        .lineLimit(1)
-                        .contentTransition(.opacity)
+                    let failed = !targeted && state.shelfMessage != nil
+                    HStack(spacing: 5) {
+                        Image(systemName: targeted ? "tray.and.arrow.down" : failed ? "exclamationmark.circle" : "checkmark.circle")
+                            .foregroundStyle(targeted ? accent : failed ? peach : NotchDesign.system)
+                            .accessibilityHidden(true)
+                        Text(instruction).foregroundStyle(targeted ? paper : muted)
+                    }
+                    .font(NotchDesign.caption)
+                    .lineLimit(1)
+                    .contentTransition(.opacity)
                 }
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(targeted ? accent.opacity(0.085) : NotchDesign.card,
-                    in: RoundedRectangle(cornerRadius: NotchDesign.cardRadius, style: .continuous))
+        .background(targeted ? accent.opacity(0.12) : NotchDesign.card, in: shape)
         .overlay {
-            RoundedRectangle(cornerRadius: NotchDesign.cardRadius, style: .continuous)
-                .strokeBorder(accent.opacity(targeted ? 0.58 : state.files.isEmpty ? 0.18 : 0),
+            shape
+                .strokeBorder(accent.opacity(targeted ? 0.70 : state.files.isEmpty ? (contrast == .increased ? 0.45 : 0.24) : 0),
                               style: StrokeStyle(dash: targeted ? [] : [4, 4]))
                 .allowsHitTesting(false)
         }
         .animation(reduceMotion ? nil : NotchMotion.route, value: state.files.map(\.id))
         .animation(reduceMotion ? nil : NotchMotion.selection, value: targeted)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: state.shelfReceipt)
-        .contentShape(RoundedRectangle(cornerRadius: NotchDesign.cardRadius, style: .continuous))
+        .contentShape(shape)
         .onDrop(of: [.fileURL, .url], isTargeted: $state.shelfDropTargeted, perform: state.acceptFiles)
     }
 }
@@ -124,13 +132,13 @@ private struct ShelfFileRow: View {
             .frame(width: 34, height: 34)
             .accessibilityHidden(true)
             Text(url.isFileURL ? url.lastPathComponent : url.host ?? url.absoluteString)
-                .font(.system(size: 10, weight: .medium))
+                .font(NotchDesign.caption)
                 .lineLimit(1).truncationMode(.middle)
         }
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, minHeight: 66)
         .background(.white.opacity(hovered ? 0.11 : 0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 10))
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .onHover { hovered = $0 }
         .animation(reducedMotion ? nil : .easeOut(duration: 0.12), value: hovered)
         .task(id: file.id) {
@@ -225,28 +233,11 @@ struct AgendaView: View {
                         if agenda.connected && agenda.calendars.count > 1 {
                             calendarFilterMenu
                         }
-                        // Reserve a fixed trailing slot so Today never shifts neighboring controls.
-                        Button {
+                        CalendarTodayButton(visible: showsToday) {
                             withAnimation(reduceMotion ? nil : NotchMotion.selection) {
                                 agenda.goToToday()
                             }
-                        } label: {
-                            Text("Today")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(CalendarStyle.red)
-                                .padding(.horizontal, 6)
-                                .frame(height: 19)
-                                .background(CalendarStyle.red.opacity(0.14), in: Capsule())
-                                .contentShape(Capsule())
                         }
-                        .buttonStyle(.plain)
-                        .frame(width: 44, alignment: .leading)
-                        .opacity(showsToday ? 1 : 0)
-                        .allowsHitTesting(showsToday)
-                        .accessibilityHidden(!showsToday)
-                        .animation(reduceMotion ? nil : NotchMotion.hover, value: showsToday)
-                        .help("Jump to Today")
-                        .accessibilityLabel("Jump to Today")
                     }
 
                     agendaBody
@@ -267,11 +258,6 @@ struct AgendaView: View {
                     onShiftMonth: { offset in
                         withAnimation(reduceMotion ? nil : NotchMotion.monthSwitch) {
                             agenda.shiftMonth(offset)
-                        }
-                    },
-                    onJumpToday: {
-                        withAnimation(reduceMotion ? nil : NotchMotion.selection) {
-                            agenda.goToToday()
                         }
                     }
                 )

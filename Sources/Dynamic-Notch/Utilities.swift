@@ -8,7 +8,7 @@ final class StayAwake: ObservableObject {
     @Published private(set) var deadline: Date?
     @Published private(set) var failed = false
     private var assertion: IOPMAssertionID = 0
-    private var expiration: Task<Void, Never>?
+    private var expiration: Timer?
 
     func start(minutes: Int?) {
         stop()
@@ -19,21 +19,25 @@ final class StayAwake: ObservableObject {
             return
         }
         active = true
-        if let minutes {
-            let end = Date.now.addingTimeInterval(Double(minutes) * 60)
-            deadline = end
-            expiration = Task { [weak self] in
-                while end > .now {
-                    do { try await Task.sleep(for: .seconds(min(5, max(0, end.timeIntervalSinceNow)))) }
-                    catch { return }
-                }
-                self?.stop()
-            }
+        deadline = minutes.map { .now.addingTimeInterval(Double($0) * 60) }
+        refreshExpiration()
+    }
+
+    func refreshExpiration(at now: Date = .now) {
+        expiration?.invalidate()
+        expiration = nil
+        guard let deadline else { return }
+        guard deadline > now else { stop(); return }
+        let timer = Timer(fire: deadline, interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshExpiration() }
         }
+        timer.tolerance = 0.5
+        RunLoop.main.add(timer, forMode: .common)
+        expiration = timer
     }
 
     func stop() {
-        expiration?.cancel()
+        expiration?.invalidate()
         expiration = nil
         if active { IOPMAssertionRelease(assertion) }
         active = false
@@ -47,91 +51,126 @@ struct StayAwakeView: View {
     @State private var minutes = 45
 
     var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "cup.and.saucer").font(.system(size: 25, weight: .light)).foregroundStyle(peach)
+        VStack(spacing: 9) {
+            Label(store.active ? "Preventing idle sleep" : "Idle sleep is enabled",
+                  systemImage: store.active ? "cup.and.saucer.fill" : "cup.and.saucer")
+                .font(NotchDesign.heading)
+                .foregroundStyle(store.active ? peach : paper)
             if store.active {
                 if let deadline = store.deadline {
                     Text(timerInterval: Date.now...max(.now, deadline), countsDown: true)
-                        .font(.system(.title2, design: .monospaced))
+                        .font(.system(size: 24, weight: .medium).monospacedDigit())
+                        .foregroundStyle(peach)
                 } else {
-                    Text("On until you stop it").font(.headline)
+                    Text("Until stopped").font(NotchDesign.caption).foregroundStyle(muted)
                 }
-                Action("Stop", icon: "stop.fill", action: store.stop)
+                Action("Stop", icon: "stop.fill", color: peach, action: store.stop)
             } else {
-                HStack {
+                HStack(spacing: 5) {
                     ForEach([15, 30, 60], id: \.self) { value in
-                        Button("\(value) min") { store.start(minutes: value) }.buttonStyle(.bordered)
+                        preset("\(value) min", minutes: value)
                     }
-                    Button("Indefinite") { store.start(minutes: nil) }.buttonStyle(.bordered)
+                    preset("Indefinite", minutes: nil)
                 }
-                HStack {
-                    Stepper("Custom  \(minutes) min", value: $minutes, in: 1...720)
-                    Action("Start", icon: "play.fill") { store.start(minutes: minutes) }
-                }.fixedSize()
-                if store.failed { Text("macOS could not prevent idle sleep.").foregroundStyle(peach) }
+                HStack(spacing: 8) {
+                    Stepper("Custom \(minutes) min", value: $minutes, in: 1...720)
+                        .font(NotchDesign.caption.monospacedDigit()).controlSize(.small)
+                    Action("Start", icon: "play.fill", color: peach) { store.start(minutes: minutes) }
+                }
+                .fixedSize()
+                if store.failed {
+                    Text("macOS couldn’t prevent idle sleep.").font(NotchDesign.supporting).foregroundStyle(peach)
+                }
             }
         }
+        .padding(8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .dynamicNotchCard()
+    }
+
+    private func preset(_ title: String, minutes: Int?) -> some View {
+        Button { store.start(minutes: minutes) } label: {
+            Text(title).font(NotchDesign.caption).lineLimit(1)
+                .padding(.horizontal, 8).frame(height: 25)
+                .background(NotchDesign.control, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(NotchButtonStyle(radius: 13))
     }
 }
 
 struct QuickNotes: View {
     @ObservedObject var store: WorkspaceStore
-    @State private var selected: UUID?
-    @State private var query = ""
 
     var body: some View {
-        HStack(spacing: 8) {
+        let selectedID = store.noteSelection
+        let selectedNote = store.notes.first { $0.id == selectedID }
+        HStack(spacing: NotchDesign.widgetSpacing) {
             VStack(spacing: 5) {
                 HStack {
-                    TextField("Search notes", text: $query).textFieldStyle(.roundedBorder)
+                    TextField("Search notes", text: $store.noteQuery)
+                        .font(NotchDesign.supporting).textFieldStyle(.roundedBorder)
                     IconAction("New note", icon: "plus") {
                         let note = LocalNote()
                         store.notes.insert(note, at: 0)
-                        selected = note.id
+                        store.noteSelection = note.id
                     }
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 4) {
-                        Button("Scratchpad") { selected = nil }.buttonStyle(.plain)
+                        noteRow("Scratchpad", icon: "square.and.pencil", id: nil)
                         ForEach(store.notes.sorted { $0.pinned && !$1.pinned }.filter {
-                            query.isEmpty || $0.body.localizedCaseInsensitiveContains(query)
+                            store.noteQuery.isEmpty || $0.body.localizedCaseInsensitiveContains(store.noteQuery)
                         }) { note in
-                            Button { selected = note.id } label: {
-                                Label(note.title, systemImage: note.pinned ? "pin.fill" : "note.text")
-                                    .lineLimit(1)
-                            }.buttonStyle(.plain)
+                            noteRow(note.title, icon: note.pinned ? "pin.fill" : "note.text", id: note.id)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
-            }.frame(width: 155).padding(8).dynamicNotchCard()
-            VStack(spacing: 5) {
-                HStack(spacing: 6) {
-                    Text(store.notes.first { $0.id == selected }?.title ?? "Scratchpad")
-                        .font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                    Spacer()
-                    Label("Autosaved", systemImage: "checkmark")
-                        .font(.caption2).foregroundStyle(muted)
-                    if let selected, let note = store.notes.first(where: { $0.id == selected }) {
-                        IconAction(note.pinned ? "Unpin note" : "Pin note", icon: note.pinned ? "pin.fill" : "pin") {
-                            if let current = store.notes.firstIndex(where: { $0.id == selected }) {
-                                store.notes[current].pinned.toggle()
-                            }
+            }.frame(width: 148).padding(8).dynamicNotchCard()
+            ZStack(alignment: .topTrailing) {
+                TextEditor(text: noteText(for: selectedID))
+                    .scrollContentBackground(.hidden)
+                    .font(.system(size: 13))
+                    .foregroundStyle(paper)
+                    .padding(.trailing, selectedNote == nil ? 0 : 28)
+                    .accessibilityLabel(selectedNote?.title ?? "Scratchpad")
+                    .id(selectedID)
+                if let note = selectedNote {
+                    IconAction(note.pinned ? "Unpin note" : "Pin note", icon: note.pinned ? "pin.fill" : "pin") {
+                        if let index = store.notes.firstIndex(where: { $0.id == note.id }) {
+                            store.notes[index].pinned.toggle()
                         }
                     }
                 }
-                TextEditor(text: Binding(get: {
-                    store.notes.first { $0.id == selected }?.body ?? store.note
-                }, set: { text in
-                    if let index = store.notes.firstIndex(where: { $0.id == selected }) { store.notes[index].body = text }
-                    else { store.note = text }
-                }))
-                .scrollContentBackground(.hidden)
-                .font(.system(size: 13))
-                .accessibilityLabel("Note")
-            }.padding(8).dynamicNotchCard()
+            }
+            .padding(8)
+            .dynamicNotchCard()
         }
+    }
+
+    private func noteText(for id: UUID?) -> Binding<String> {
+        guard let id else { return $store.note }
+        return Binding(get: {
+            store.notes.first { $0.id == id }?.body ?? ""
+        }, set: { text in
+            if let index = store.notes.firstIndex(where: { $0.id == id }) { store.notes[index].body = text }
+        })
+    }
+
+    private func noteRow(_ title: String, icon: String, id: UUID?) -> some View {
+        let selected = store.noteSelection == id
+        return Button { store.noteSelection = id } label: {
+            Label(title, systemImage: icon)
+                .font(NotchDesign.caption)
+                .foregroundStyle(selected ? paper : muted)
+                .lineLimit(1)
+                .padding(.horizontal, 6).frame(height: 22)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(NotchDesign.notes.opacity(selected ? 0.15 : 0), in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(NotchButtonStyle(radius: 6))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

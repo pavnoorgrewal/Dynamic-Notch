@@ -121,6 +121,8 @@ final class EventKitReminders: ReminderBackend {
 
 @MainActor
 final class RemindersStore: ObservableObject {
+    @Published var editor = ReminderEditorState()
+
     @Published private(set) var lists: [ReminderList] = []
     @Published private(set) var entries: [ReminderEntry] = []
     @Published private(set) var access: EKAuthorizationStatus = .notDetermined
@@ -225,24 +227,29 @@ final class RemindersStore: ObservableObject {
     }
 }
 
+struct ReminderEditorState {
+    var listID = ""
+    var composing = false
+    var hasDraft = false
+    var targetList = ""
+    var title = ""
+    var hasDue = false
+    var due = Date.now
+}
+
 struct RemindersPanel: View {
     @ObservedObject var store: RemindersStore
-    @State private var listID = ""
-    @State private var composing = false
-    @State private var targetList = ""
-    @State private var title = ""
-    @State private var hasDue = false
-    @State private var due = Date.now
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if store.access == .fullAccess {
-                if composing { editor }
+                if store.editor.composing { editor }
                 else { items }
             } else {
                 let blocked = store.access == .denied || store.access == .restricted
                 EmptyNotice(icon: "checklist", title: blocked ? "Reminders access is off" : "Connect Reminders",
-                            detail: "View, add and complete items from your Reminders lists.")
+                            detail: "View, add and complete items from your Reminders lists.",
+                            tint: blocked ? NotchDesign.timer : NotchDesign.accent, loading: store.authorizing)
                 Action(blocked ? "Open Privacy Settings" : store.authorizing ? "Waiting…" : "Allow Reminders",
                        icon: blocked ? "gearshape" : "lock.open") {
                     if blocked, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders") {
@@ -250,39 +257,41 @@ struct RemindersPanel: View {
                     } else { Task { await store.connect() } }
                 }.disabled(store.authorizing)
             }
-            if let message = store.message { Text(message).font(.caption).foregroundStyle(peach) }
+            if let message = store.message { Text(message).font(NotchDesign.supporting).foregroundStyle(peach) }
         }
-        .padding(10).frame(maxWidth: .infinity, maxHeight: .infinity).dynamicNotchCard()
+        .padding(NotchDesign.widgetSpacing)
+        .frame(maxWidth: .infinity, maxHeight: .infinity).dynamicNotchCard()
         .onAppear { store.setVisible(true) }
         .onDisappear { store.setVisible(false) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in store.requestReload() }
         .onChange(of: store.lists) { _, lists in
-            if !lists.contains(where: { $0.id == listID }) { listID = "" }
+            if !lists.contains(where: { $0.id == store.editor.listID }) { store.editor.listID = "" }
         }
     }
 
     private var items: some View {
         VStack(spacing: 7) {
             HStack {
-                Picker("Reminder list", selection: $listID) {
+                Picker("Reminder list", selection: $store.editor.listID) {
                     Text("All lists").tag("")
                     ForEach(store.lists) { Text($0.name).tag($0.id) }
-                }.labelsHidden().fixedSize()
+                }.labelsHidden().frame(maxWidth: 140, alignment: .leading)
                 Spacer()
                 Toggle("Completed", isOn: $store.includeCompleted).toggleStyle(.switch).controlSize(.small)
                 IconAction("Refresh reminders", icon: "arrow.clockwise", action: store.requestReload)
                 IconAction("New reminder", icon: "plus") {
-                    targetList = store.lists.first { $0.id == listID && $0.writable }?.id ?? ""
-                    title = ""
-                    hasDue = false
-                    due = .now
-                    composing = true
+                    if !store.editor.hasDraft {
+                        store.editor.targetList = store.lists.first { $0.id == store.editor.listID && $0.writable }?.id ?? ""
+                        store.editor.due = .now
+                        store.editor.hasDraft = true
+                    }
+                    store.editor.composing = true
                 }.disabled(!store.lists.contains(where: \.writable))
             }
-            let visible = store.entries.filter { listID.isEmpty || $0.list.id == listID }
+            let visible = store.entries.filter { store.editor.listID.isEmpty || $0.list.id == store.editor.listID }
             if visible.isEmpty {
-                EmptyNotice(icon: "checklist", title: store.loading ? "Loading reminders…" : "No reminders in this view",
-                            detail: "Add a reminder or choose another list.")
+                EmptyNotice(icon: "checklist", title: store.loading ? "Loading reminders…" : "No reminders in this list",
+                            detail: store.loading ? "" : "Add a reminder or choose another list.", loading: store.loading)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 5) {
@@ -301,7 +310,7 @@ struct RemindersPanel: View {
                                     Text(due, format: .dateTime.month(.abbreviated).day().hour().minute())
                                         .font(.caption2).foregroundStyle(due < .now && !entry.completed ? peach : muted)
                                 }
-                            }.font(.system(size: 12)).padding(5).dynamicNotchCard()
+                            }.font(NotchDesign.caption).padding(6).dynamicNotchCard()
                         }
                     }
                 }
@@ -311,23 +320,36 @@ struct RemindersPanel: View {
 
     private var editor: some View {
         VStack(alignment: .leading, spacing: 9) {
-            TextField("Reminder title", text: $title).textFieldStyle(.roundedBorder).onSubmit(save)
-            Picker("List", selection: $targetList) {
-                Text("Default list").tag("")
-                ForEach(store.lists.filter(\.writable)) { Text($0.name).tag($0.id) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    TextField("Reminder title", text: $store.editor.title).textFieldStyle(.roundedBorder).onSubmit(save)
+                    Picker("List", selection: $store.editor.targetList) {
+                        Text("Default list").tag("")
+                        ForEach(store.lists.filter(\.writable)) { Text($0.name).tag($0.id) }
+                    }
+                    Toggle("Add a due date", isOn: $store.editor.hasDue)
+                    if store.editor.hasDue { DatePicker("Due", selection: $store.editor.due, displayedComponents: [.date, .hourAndMinute]) }
+                }
+                .font(NotchDesign.supporting)
             }
-            Toggle("Add a due date", isOn: $hasDue)
-            if hasDue { DatePicker("Due", selection: $due, displayedComponents: [.date, .hourAndMinute]) }
-            Spacer(minLength: 0)
+            .scrollBounceBehavior(.basedOnSize)
             HStack {
                 Action("Add Reminder", icon: "plus", action: save)
-                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("Cancel") { composing = false }
+                    .disabled(store.editor.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Cancel", action: discardDraft)
             }
         }
     }
 
     private func save() {
-        if store.create(title: title, listID: targetList.isEmpty ? nil : targetList, due: hasDue ? due : nil) { composing = false }
+        let draft = store.editor
+        if store.create(title: draft.title, listID: draft.targetList.isEmpty ? nil : draft.targetList,
+                        due: draft.hasDue ? draft.due : nil) {
+            discardDraft()
+        }
+    }
+
+    private func discardDraft() {
+        store.editor = ReminderEditorState(listID: store.editor.listID)
     }
 }

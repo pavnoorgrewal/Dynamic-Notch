@@ -61,7 +61,7 @@ final class HomeTests: XCTestCase {
     }
 
     @MainActor
-    func testHomeUsesLiveDimensionsAndRemovalPreservesLibrary() throws {
+    func testHomeUsesLiveDimensionsAndRemovedWidgetCanBeAddedAgain() throws {
         let suite = "DynamicNotch.HomeTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -80,9 +80,9 @@ final class HomeTests: XCTestCase {
 
         state.setOnHome(.media, included: false)
         XCTAssertFalse(state.homeLayout.contains(.media))
-        XCTAssertTrue(state.libraryLayout.pages.flatMap { $0 }.contains { $0.widget == .media })
-        XCTAssertTrue(state.libraryLayout.pages.flatMap { $0 }.contains { $0.widget == .timer })
-        XCTAssertFalse(state.libraryLayout.pages.flatMap { $0 }.isEmpty)
+        XCTAssertTrue(state.availableHomeWidgets.contains(.media))
+        XCTAssertFalse(state.availableHomeWidgets.contains(.timer))
+        XCTAssertFalse(state.availableHomeWidgets.contains(.agents))
         let reopened = DynamicNotchState(defaults: defaults, media: media)
         XCTAssertEqual(reopened.homeLayout, state.homeLayout)
 

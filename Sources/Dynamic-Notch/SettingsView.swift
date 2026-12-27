@@ -30,7 +30,6 @@ struct NotchSettings: View {
     @ObservedObject var navigation: SettingsNavigation
     var updateDisplay: () -> Void
     var editHome: () -> Void
-    var editLibrary: () -> Void
     var diagnostics: () -> String
 
     @AppStorage("Cove.display") private var display: String?
@@ -318,7 +317,7 @@ struct NotchSettings: View {
                     }
                     .buttonStyle(.borderless)
                 }
-                let available = DashboardWidget.visibleCases.filter { !layout.contains($0) && state.widgetIsEnabled($0) }
+                let available = state.availableHomeWidgets
                 Menu("Add Widget") {
                     ForEach(available) { entry in
                         Button(entry.title) { state.setOnHome(entry, included: true) }
@@ -333,10 +332,6 @@ struct NotchSettings: View {
 
     private var widgets: some View {
         Group {
-            Section("Widget Library") {
-                Toggle("Show widget labels", isOn: $settings.options.experience.libraryLabels)
-                Button("Arrange Widget Library…", action: editLibrary)
-            }
             Section("Widget Preferences") {
                 Picker("Widget", selection: $navigation.widget) {
                     ForEach(DashboardWidget.visibleCases) { Label($0.title, systemImage: $0.icon).tag($0) }
@@ -347,7 +342,7 @@ struct NotchSettings: View {
                     get: { state.homeLayouts.current.contains(widget) },
                     set: { state.setOnHome(widget, included: $0) }))
                     .disabled(!state.widgetIsEnabled(widget))
-                note("Show on Home changes the selected layout. Disabling a widget also hides it from the Widget Library. Saved data is kept.")
+                note("Show on Home changes the selected layout. Disabling a widget keeps its saved data.")
                 if let tile = state.homeLayouts.current.tiles.first(where: { $0.widget == widget }) {
                     Picker("Home widget size", selection: Binding(get: { tile.size }, set: { size in
                         state.editHome { $0.resize(tile.widget, to: size) }
@@ -511,7 +506,6 @@ struct NotchSettings: View {
             Section("Motion and Gestures") {
                 percent("Animation speed", $settings.options.motion, in: 0.60...1.50)
                     .disabled(settings.options.experience.reduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
-                Toggle("Enable horizontal navigation gestures", isOn: $settings.options.experience.navigationGestures)
                 Toggle("Reduce notch motion", isOn: $settings.options.experience.reduceMotion)
                 note("Dynamic Notch also follows the macOS Reduce Motion setting.")
             }

@@ -8,6 +8,7 @@ enum NotchInteraction {
     static let previewDelay = 0.12
     static let previewExitDelay = 0.18
     static let previewHeight: CGFloat = 27
+    static let previewWidth: CGFloat = 40
     static let previewExtent = hoverDepth + previewHeight
     static let artworkSize: CGFloat = 23
     static let completionLabel = "Timer ended"
@@ -40,6 +41,8 @@ struct CompactMediaGesture {
     private var lastInput = -Double.infinity
     private var lastCommand = -Double.infinity
 
+    var consumesScroll: Bool { sent || tracking && abs(horizontal) >= 6 && abs(horizontal) >= vertical * 1.65 }
+
     func blocksHover(at now: TimeInterval) -> Bool {
         (tracking && now - lastInput < 0.24) || now - lastCommand < 0.29
     }
@@ -59,11 +62,12 @@ struct CompactMediaGesture {
             reset()
             return nil
         }
-        if !phase.intersection([.mayBegin, .began]).isEmpty {
+        if phase.contains(.began) {
             reset()
             tracking = true
         }
-        guard tracking, !sent, x.isFinite, y.isFinite, !phase.isEmpty else { return nil }
+        guard tracking, !sent, x.isFinite, y.isFinite,
+              !phase.intersection([.began, .changed]).isEmpty else { return nil }
         lastInput = now
         // Natural scrolling tracks the finger. The traditional setting moves content in the opposite direction.
         horizontal += invertedFromDevice ? x : -x

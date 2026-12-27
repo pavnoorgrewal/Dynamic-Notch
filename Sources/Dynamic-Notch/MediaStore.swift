@@ -149,13 +149,15 @@ final class MediaStore: ObservableObject {
     }
     @Published private(set) var commands: Set<MediaCommand> = []
     @Published private(set) var canSeek = false
+    @Published private(set) var playbackRevision = 0
     @Published private(set) var safariStatus: SafariMedia.Status?
     @Published private(set) var safariDiagnostic: String?
     var safariMessage: String? { safariStatus?.message }
     var connectionIssue: String? { error ?? (safariStatus?.isFailure == true ? safariMessage : nil) }
     private var browserSocket: BrowserSocket?
-    private var browserCommands: [SessionKey: (instruction: BrowserInstruction, time: Date)] = [:]
-    private var browserFocus: [SessionKey: (instruction: BrowserInstruction, time: Date)] = [:]
+    private typealias QueuedBrowserCommand = (instruction: BrowserInstruction, time: Date)
+    private var browserCommands: [SessionKey: [QueuedBrowserCommand]] = [:]
+    private var browserFocus: [SessionKey: QueuedBrowserCommand] = [:]
     private var safariProbing = false
     private var safariConsentRequested = false
     private var safariRetryAfter = Date.distantPast
@@ -234,6 +236,7 @@ final class MediaStore: ObservableObject {
     private let run: (String) -> (Int32, String)
     private let musicCover: (String) -> CGImage?
     private let safariProbe: (UUID?, Bool) -> SafariMedia.Result
+    private let safariSend: (BrowserInstruction) -> SafariMedia.Result
 
     convenience init(defaults: UserDefaults = .standard) {
         self.init(defaults: defaults, running: { $0.running }, run: { Self.runScript($0) },
@@ -242,12 +245,14 @@ final class MediaStore: ObservableObject {
 
     init(defaults: UserDefaults, running: @escaping (MediaSource) -> Bool,
          run: @escaping (String) -> (Int32, String), musicCover: @escaping (String) -> CGImage?, polls: Bool,
-         safariProbe: @escaping (UUID?, Bool) -> SafariMedia.Result = SafariMedia.probe) {
+         safariProbe: @escaping (UUID?, Bool) -> SafariMedia.Result = SafariMedia.probe,
+         safariSend: @escaping (BrowserInstruction) -> SafariMedia.Result = SafariMedia.send) {
         self.defaults = defaults
         self.running = running
         self.run = run
         self.musicCover = musicCover
         self.safariProbe = safariProbe
+        self.safariSend = safariSend
         for key in ["Media.source", "Media.approved", "Media.spotifyClientID", "Media.localQueue", "Media.timedLyrics"] {
             defaults.removeObject(forKey: key)
         }
@@ -413,6 +418,7 @@ final class MediaStore: ObservableObject {
             desktopEpoch += 1
             refreshAfterProbe = false
             sessions = [:]
+            pendingCommands.removeAll()
             browserCommands = [:]
             browserFocus = [:]
             publishSelection()
@@ -465,11 +471,16 @@ final class MediaStore: ObservableObject {
             sessions.removeValue(forKey: key)
         }
         publishSelection()
-        let queued = browserCommands.removeValue(forKey: key) ?? browserFocus.removeValue(forKey: key)
-        guard let queued, now.timeIntervalSince(queued.time) <= 3,
-              packet.report.media?.id == queued.instruction.id,
-              queued.instruction.action != .focus || key == selectedSession else { return BrowserReply() }
-        return BrowserReply(command: queued.instruction)
+        let trackID = sessions[key]?.track.id
+        var commands = (browserCommands[key] ?? []).filter {
+            $0.instruction.id.uuidString == trackID && now.timeIntervalSince($0.time) <= 3
+        }
+        let command = commands.isEmpty ? nil : commands.removeFirst().instruction
+        browserCommands[key] = commands.isEmpty ? nil : commands
+        if let command { return BrowserReply(command: command) }
+        guard let focus = browserFocus.removeValue(forKey: key), key == selectedSession,
+              trackID == focus.instruction.id.uuidString, now.timeIntervalSince(focus.time) <= 3 else { return BrowserReply() }
+        return BrowserReply(command: focus.instruction)
     }
 
     private func purgeBrowserSessions(at now: Date = .now) {
@@ -547,8 +558,7 @@ final class MediaStore: ObservableObject {
     func send(_ command: MediaCommand) -> Bool {
         guard supports(command) else { return false }
         if source.browser {
-            sendBrowser(.toggle, position: nil)
-            return true
+            return sendBrowser(.toggle, position: nil)
         }
         return sendAction(command.rawValue)
     }
@@ -572,29 +582,47 @@ final class MediaStore: ObservableObject {
         guard live, canSeek, let track, let selectedSession, track.duration > 0,
               seconds.isFinite, (0...track.duration).contains(seconds),
               seconds <= 864_000 else { return }
-        pendingSeek = PendingSeek(session: selectedSession, trackID: track.id, position: seconds, requested: .now)
-        if source.browser { sendBrowser(.seek, position: seconds) }
-        else { sendAction("set player position to \(Int(seconds.rounded()))") }
+        let accepted = source.browser ? sendBrowser(.seek, position: seconds)
+            : sendAction("set player position to \(Int(seconds.rounded()))")
+        if accepted {
+            pendingSeek = PendingSeek(session: selectedSession, trackID: track.id, position: seconds, requested: .now)
+        }
     }
 
-    private func sendBrowser(_ action: BrowserInstruction.Action, position: Double?) {
-        guard let selectedSession, let track, let id = UUID(uuidString: track.id) else { return }
+    @discardableResult
+    private func sendBrowser(_ action: BrowserInstruction.Action, position: Double?) -> Bool {
+        guard let selectedSession, let track, let id = UUID(uuidString: track.id) else { return false }
         let instruction = BrowserInstruction(id: id, action: action, position: position)
         if selectedSession.source == .safari {
-            guard safariEnabled else { return }
-            safariQueue.async { [weak self] in
-                let result = SafariMedia.send(instruction)
+            guard safariEnabled else { return false }
+            let configuration = safariConfiguration
+            safariQueue.async { [weak self, safariSend] in
+                let result = safariSend(instruction)
                 DispatchQueue.main.async {
-                    guard let self, self.detectionEnabled, self.safariEnabled else { return }
+                    guard let self, self.detectionEnabled, self.safariEnabled, self.safariConfiguration == configuration else { return }
                     if result.status != .ready { self.reportSafari(result) }
                     if result.status.shouldBackOff { self.safariRetryAfter = .now.addingTimeInterval(10) }
                     self.refresh()
                 }
             }
         } else if bridgeEnabled {
-            if action == .focus { browserFocus[selectedSession] = (instruction, .now) }
-            else { browserCommands[selectedSession] = (instruction, .now) }
-        }
+            let queued = (instruction: instruction, time: Date.now)
+            if action == .focus {
+                browserFocus[selectedSession] = queued
+            } else {
+                var commands = (browserCommands[selectedSession] ?? []).filter {
+                    $0.instruction.id == id && queued.time.timeIntervalSince($0.time) <= 3
+                }
+                if action == .seek, commands.last?.instruction.action == .seek {
+                    commands[commands.count - 1] = queued
+                } else {
+                    guard commands.count < 6 else { return false }
+                    commands.append(queued)
+                }
+                browserCommands[selectedSession] = commands
+            }
+        } else { return false }
+        return true
     }
 
     @discardableResult
@@ -623,13 +651,16 @@ final class MediaStore: ObservableObject {
         }
         sending = true
         let run = self.run
+        let epoch = desktopEpoch
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = run(Self.script(source: command.source, action: command.action))
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.sending = false
-                self.record(result, source: command.source)
-                self.publishSelection()
+                if self.detectionEnabled, self.desktopEpoch == epoch, self.running(command.source) {
+                    self.record(result, source: command.source)
+                    self.publishSelection()
+                }
                 self.dispatchNextCommand()
                 self.processDeferredRefresh()
             }
@@ -739,6 +770,7 @@ final class MediaStore: ObservableObject {
             if selectedSession?.source == .safari { SafariMedia.logger.info("Now Playing left Safari: no eligible session") }
             selectedSession = nil
             if live {
+                playbackRevision &+= 1
                 commands = []
                 canSeek = false
                 live = false
@@ -761,6 +793,7 @@ final class MediaStore: ObservableObject {
         }
         selectedSession = selected
         if changed {
+            playbackRevision &+= 1
             artworkRequest = nil
             artworkDownload?.cancel()
             artwork = nil

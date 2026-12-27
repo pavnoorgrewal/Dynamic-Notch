@@ -1,75 +1,88 @@
 import AppKit
 import AVFoundation
+import os
 import SwiftUI
 import UniformTypeIdentifiers
 
-private final class MirrorSession: ObservableObject {
+private final class CameraRequests {
+    private let active = OSAllocatedUnfairLock<UUID?>(initialState: nil)
+
+    var current: UUID? { active.withLock { $0 } }
+
+    func begin() -> UUID {
+        let request = UUID()
+        active.withLock { $0 = request }
+        return request
+    }
+
+    func cancel() { active.withLock { $0 = nil } }
+
+    func includes(_ request: UUID) -> Bool { current == request }
+}
+
+final class MirrorSession: ObservableObject {
     let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "local.dynamic-notch.camera")
-    private var ticket = UUID()
+    private let requests = CameraRequests()
     private let photoOutput = AVCapturePhotoOutput()
-    private var captureDelegate: SnapshotDelegate?
-    private var observers: [NSObjectProtocol] = []
+    private let authorization: () -> AVAuthorizationStatus
+    private let requestAccess: (@escaping @MainActor @Sendable (Bool) -> Void) -> Void
+    // Capture delegates and session observers belong to the capture queue.
+    private var captureDelegates: [UUID: SnapshotDelegate] = [:]
+    private var sessionObservers: [NSObjectProtocol] = []
+    private var terminationObserver: NSObjectProtocol?
 
     @Published private(set) var snapshotAvailable = false
     @Published private(set) var takingSnapshot = false
     @Published private(set) var running = false
     @Published private(set) var starting = false
     @Published private(set) var interrupted = false
+    @Published private(set) var permissionDenied = false
     @Published private(set) var error: String?
     @Published private(set) var devices: [AVCaptureDevice] = []
     @Published var deviceID = ""
 
-    init() {
-        let center = NotificationCenter.default
-        observers.append(center.addObserver(
-            forName: AVCaptureSession.wasInterruptedNotification,
-            object: session, queue: .main
+    init(authorization: @escaping () -> AVAuthorizationStatus = { AVCaptureDevice.authorizationStatus(for: .video) },
+         requestAccess: @escaping (@escaping @MainActor @Sendable (Bool) -> Void) -> Void = {
+             completion in
+             AVCaptureDevice.requestAccess(for: .video) { granted in
+                 Task { @MainActor in completion(granted) }
+             }
+         }) {
+        self.authorization = authorization
+        self.requestAccess = requestAccess
+        terminationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            self?.interrupted = true
-            self?.error = "Camera is in use by another app."
-        })
-        observers.append(center.addObserver(
-            forName: AVCaptureSession.interruptionEndedNotification,
-            object: session, queue: .main
-        ) { [weak self] _ in
-            self?.interrupted = false
-            self?.error = nil
-        })
-        observers.append(center.addObserver(
-            forName: AVCaptureDevice.wasDisconnectedNotification,
-            object: nil, queue: .main
-        ) { [weak self] notification in
-            guard let self,
-                  let device = notification.object as? AVCaptureDevice,
-                  device.uniqueID == self.deviceID else { return }
-            self.stop()
-            self.error = "Camera disconnected."
-        })
-        observers.append(center.addObserver(
-            forName: NSApplication.willTerminateNotification,
-            object: nil, queue: .main
-        ) { [weak self] _ in
-            self?.stopImmediately()
-        })
+            guard let self else { return }
+            self.requests.cancel()
+            self.queue.sync { self.stopSession() }
+        }
     }
 
     deinit {
-        observers.forEach(NotificationCenter.default.removeObserver)
+        if let terminationObserver { NotificationCenter.default.removeObserver(terminationObserver) }
+        requests.cancel()
         let session = self.session
-        if session.isRunning { session.stopRunning() }
+        let observers = sessionObservers
+        queue.async {
+            observers.forEach(NotificationCenter.default.removeObserver)
+            if session.isRunning { session.stopRunning() }
+        }
     }
 
+    @MainActor
     func select(_ id: String) {
         guard id != deviceID else { return }
         deviceID = id
-        if running {
+        if running || starting {
             stop()
             start()
         }
     }
 
     private func prepare(_ request: UUID) {
+        guard requests.includes(request) else { return }
         devices = AVCaptureDevice.DiscoverySession(
             deviceTypes: [.builtInWideAngleCamera, .external, .continuityCamera],
             mediaType: .video,
@@ -85,26 +98,29 @@ private final class MirrorSession: ObservableObject {
         run(request, device: devices.first { $0.uniqueID == deviceID } ?? AVCaptureDevice.default(for: .video))
     }
 
+    @MainActor
     func start() {
         guard !starting, !running else { return }
         starting = true
         interrupted = false
+        permissionDenied = false
         error = nil
-        let request = UUID()
-        ticket = request
-        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        let request = requests.begin()
+        switch authorization() {
         case .authorized:
             prepare(request)
         case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
-                DispatchQueue.main.async {
-                    guard let self, self.ticket == request else { return }
-                    if granted { self.prepare(request) }
-                    else { self.fail("Camera access is off. Enable it in System Settings → Privacy & Security → Camera.") }
+            requestAccess { [weak self] granted in
+                guard let self, self.requests.includes(request) else { return }
+                if granted { self.prepare(request) }
+                else {
+                    self.permissionDenied = true
+                    self.fail("Allow camera access in Privacy & Security to use the mirror.")
                 }
             }
         case .denied:
-            fail("Camera access is off. Enable it in System Settings → Privacy & Security → Camera.")
+            permissionDenied = true
+            fail("Allow camera access in Privacy & Security to use the mirror.")
         case .restricted:
             fail("Camera access is restricted on this Mac.")
         @unknown default:
@@ -113,40 +129,77 @@ private final class MirrorSession: ObservableObject {
     }
 
     func stop() {
-        ticket = UUID()
+        requests.cancel()
         running = false
         starting = false
         interrupted = false
         snapshotAvailable = false
-        let session = self.session
-        queue.async {
-            if session.isRunning { session.stopRunning() }
-        }
+        takingSnapshot = false
+        queue.async { [self] in stopSession() }
     }
 
-    private func stopImmediately() {
-        ticket = UUID()
-        running = false
-        starting = false
+    private func stopSession() {
+        sessionObservers.forEach(NotificationCenter.default.removeObserver)
+        sessionObservers.removeAll()
         if session.isRunning { session.stopRunning() }
     }
 
+    private func observe(_ request: UUID, device: AVCaptureDevice) {
+        let center = NotificationCenter.default
+        sessionObservers = [
+            center.addObserver(forName: AVCaptureSession.wasInterruptedNotification,
+                               object: session, queue: nil) { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.requests.includes(request) else { return }
+                    self.interrupted = true
+                    self.error = "Camera is in use by another app."
+                }
+            },
+            center.addObserver(forName: AVCaptureSession.interruptionEndedNotification,
+                               object: session, queue: nil) { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.requests.includes(request) else { return }
+                    self.interrupted = false
+                    self.error = nil
+                }
+            },
+            center.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification,
+                               object: nil, queue: nil) { [weak self, id = device.uniqueID] notification in
+                guard (notification.object as? AVCaptureDevice)?.uniqueID == id else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.requests.includes(request) else { return }
+                    self.devices.removeAll { $0.uniqueID == id }
+                    self.stop()
+                    self.error = "Camera disconnected."
+                }
+            },
+            center.addObserver(forName: AVCaptureSession.runtimeErrorNotification,
+                               object: session, queue: nil) { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.requests.includes(request) else { return }
+                    self.stop()
+                    self.error = "The camera stopped unexpectedly."
+                }
+            }
+        ]
+    }
+
     func snapshot(mirrored: Bool) {
-        guard running, snapshotAvailable, !takingSnapshot else { return }
+        guard running, snapshotAvailable, !takingSnapshot,
+              let request = requests.current else { return }
         error = nil
         takingSnapshot = true
-        let request = ticket
         let receiver = SnapshotDelegate { [weak self] data in
+            guard let self else { return }
+            self.queue.async { self.captureDelegates.removeValue(forKey: request) }
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard self.requests.includes(request) else { return }
                 self.takingSnapshot = false
-                self.queue.async { self.captureDelegate = nil }
-                guard self.ticket == request else { return }
                 if let data {
                     let save = NSSavePanel()
                     save.allowedContentTypes = [.jpeg]
                     save.nameFieldStringValue = "Dynamic Notch Snapshot.jpg"
-                    if save.runModal() == .OK, let url = save.url {
+                    if save.runModal() == .OK, self.requests.includes(request), let url = save.url {
                         do { try data.write(to: url, options: .atomic) }
                         catch { self.error = error.localizedDescription }
                     }
@@ -156,7 +209,8 @@ private final class MirrorSession: ObservableObject {
             }
         }
         queue.async {
-            guard self.session.isRunning, let connection = self.photoOutput.connection(with: .video),
+            guard self.requests.includes(request), self.session.isRunning,
+                  let connection = self.photoOutput.connection(with: .video),
                   self.photoOutput.availablePhotoCodecTypes.contains(.jpeg) else {
                 receiver.complete(nil)
                 return
@@ -165,7 +219,7 @@ private final class MirrorSession: ObservableObject {
                 connection.automaticallyAdjustsVideoMirroring = false
                 connection.isVideoMirrored = mirrored
             }
-            self.captureDelegate = receiver
+            self.captureDelegates[request] = receiver
             self.photoOutput.capturePhoto(
                 with: AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg]),
                 delegate: receiver
@@ -176,12 +230,18 @@ private final class MirrorSession: ObservableObject {
     private func run(_ request: UUID, device: AVCaptureDevice?) {
         queue.async { [weak self] in
             guard let self else { return }
-            guard self.ticket == request else { return }
+            guard self.requests.includes(request) else { return }
             let session = self.session
-            if (session.inputs.first as? AVCaptureDeviceInput)?.device.uniqueID != device?.uniqueID || session.inputs.isEmpty {
-                guard let device, let input = try? AVCaptureDeviceInput(device: device) else {
+            guard let device else {
+                DispatchQueue.main.async {
+                    if self.requests.includes(request) { self.fail("No available camera.") }
+                }
+                return
+            }
+            if (session.inputs.first as? AVCaptureDeviceInput)?.device.uniqueID != device.uniqueID {
+                guard let input = try? AVCaptureDeviceInput(device: device) else {
                     DispatchQueue.main.async {
-                        if self.ticket == request { self.fail("No available camera.") }
+                        if self.requests.includes(request) { self.fail("No available camera.") }
                     }
                     return
                 }
@@ -192,7 +252,7 @@ private final class MirrorSession: ObservableObject {
                     existing.filter(session.canAddInput).forEach(session.addInput)
                     session.commitConfiguration()
                     DispatchQueue.main.async {
-                        if self.ticket == request { self.fail("Couldn’t switch to that camera.") }
+                        if self.requests.includes(request) { self.fail("Couldn’t switch to that camera.") }
                     }
                     return
                 }
@@ -203,21 +263,18 @@ private final class MirrorSession: ObservableObject {
                 if session.canSetSessionPreset(.high) { session.sessionPreset = .high }
                 session.commitConfiguration()
             }
-            guard self.ticket == request else { return }
+            guard self.requests.includes(request) else { return }
+            self.observe(request, device: device)
             session.startRunning()
-            // Re-check ticket after synchronous startRunning so rapid closes always stop capture.
-            if self.ticket != request {
-                if session.isRunning { session.stopRunning() }
-                return
-            }
+            // A close can arrive while startRunning is blocked. The capture queue still
+            // owns this run here, so stopping it cannot affect a newer request.
+            guard self.requests.includes(request) else { self.stopSession(); return }
             let running = session.isRunning
+            if !running { self.stopSession() }
             let canTakePhoto = self.photoOutput.connection(with: .video) != nil &&
                 self.photoOutput.availablePhotoCodecTypes.contains(.jpeg)
             DispatchQueue.main.async {
-                guard self.ticket == request else {
-                    self.queue.async { if session.isRunning { session.stopRunning() } }
-                    return
-                }
+                guard self.requests.includes(request) else { return }
                 self.starting = false
                 self.running = running
                 self.snapshotAvailable = running && canTakePhoto
@@ -227,6 +284,7 @@ private final class MirrorSession: ObservableObject {
     }
 
     private func fail(_ message: String) {
+        requests.cancel()
         starting = false
         running = false
         error = message
@@ -282,42 +340,32 @@ private struct CameraSurface: NSViewRepresentable {
 }
 
 struct CameraMirror: View {
-    let expanded: Bool
-    let dismiss: () -> Void
-    var embedded = false
+    @ObservedObject var mirror: MirrorSession
+    let active: Bool
+    let activate: () -> Void
     @Environment(\.notchMotionReduced) private var reduceMotion
-    @StateObject private var mirror = MirrorSession()
     @AppStorage("Notch.cameraMirrored") private var mirrored = true
     @AppStorage("Notch.cameraFit") private var compactSize = false
 
     private var previewShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
+        RoundedRectangle(cornerRadius: NotchDesign.cardRadius, style: .continuous)
     }
 
     var body: some View {
         ZStack(alignment: .top) {
             previewContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.black.opacity(0.62), in: previewShape)
+                .background(.black, in: previewShape)
                 .clipShape(previewShape)
-                .overlay {
-                    previewShape.strokeBorder(.white.opacity(0.11), lineWidth: 0.75)
-                        .allowsHitTesting(false)
-                }
 
-            floatingControls
-                .padding(8)
+            if mirror.running { floatingControls.padding(8) }
         }
-        .padding(embedded ? 8 : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .modifier(CameraEmbeddedModifier(enabled: embedded))
         .animation(reduceMotion ? nil : NotchMotion.route, value: mirror.running)
         .animation(reduceMotion ? nil : NotchMotion.selection, value: compactSize)
-        .onChange(of: expanded, initial: true) { _, open in
-            if open { mirror.start() }
-            else { mirror.stop() }
+        .onChange(of: active, initial: true) { _, visible in
+            if visible { activate() }
         }
-        .onDisappear { mirror.stop() }
     }
 
     @ViewBuilder private var previewContent: some View {
@@ -338,108 +386,81 @@ struct CameraMirror: View {
                 }
             }
         } else if mirror.starting {
-            VStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("Starting camera…")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.72))
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .transition(.opacity)
+            EmptyNotice(icon: "camera.fill", title: "Starting camera…", detail: "", tint: NotchDesign.camera, loading: true)
         } else {
             CameraUnavailableView(
                 message: mirror.error ?? "Camera preview is ready when you open it.",
-                denied: AVCaptureDevice.authorizationStatus(for: .video) == .denied,
+                denied: mirror.permissionDenied,
                 showRetry: mirror.error != nil,
-                retry: mirror.start
+                retry: activate
             )
-            .padding(.top, 26)
         }
     }
 
     private var floatingControls: some View {
         HStack(spacing: 6) {
-            // Status badge on left.
             HStack(spacing: 5) {
                 Circle()
-                    .fill(mirror.running && !mirror.interrupted ? Color(nsColor: .systemGreen) : Color.white.opacity(0.38))
+                    .fill(mirror.interrupted ? NotchDesign.timer : NotchDesign.system)
                     .frame(width: 6, height: 6)
-                Text(mirror.running && !mirror.interrupted ? "Live" : "Camera")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.92))
+                Text(mirror.interrupted ? "Interrupted" : "Live").font(NotchDesign.caption)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .notchGlass(in: Capsule(), tint: .black.opacity(0.35))
+            .background(.black.opacity(0.65), in: Capsule())
 
             Spacer(minLength: 6)
 
-            // Minimal floating pill controls.
-            if mirror.running {
-                HStack(spacing: 3) {
-                    cameraControl(
-                        mirrored ? "Disable mirror" : "Mirror video",
-                        symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right",
-                        active: mirrored
-                    ) { mirrored.toggle() }
+            HStack(spacing: 3) {
+                cameraControl(
+                    mirrored ? "Disable mirror" : "Mirror video",
+                    symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right",
+                    active: mirrored
+                ) { mirrored.toggle() }
 
-                    cameraControl(
-                        compactSize ? "Fill frame" : "Fit frame",
-                        symbol: compactSize ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left",
-                        active: compactSize
-                    ) { compactSize.toggle() }
+                cameraControl(
+                    compactSize ? "Fill frame" : "Fit frame",
+                    symbol: compactSize ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left",
+                    active: compactSize
+                ) { compactSize.toggle() }
 
-                    if mirror.devices.count > 1 {
-                        Menu {
-                            ForEach(mirror.devices, id: \.uniqueID) { device in
-                                Button {
-                                    mirror.select(device.uniqueID)
-                                } label: {
-                                    if device.uniqueID == mirror.deviceID {
-                                        Label(device.localizedName, systemImage: "checkmark")
-                                    } else {
-                                        Text(device.localizedName)
-                                    }
+                if mirror.devices.count > 1 {
+                    Menu {
+                        ForEach(mirror.devices, id: \.uniqueID) { device in
+                            Button {
+                                mirror.select(device.uniqueID)
+                            } label: {
+                                if device.uniqueID == mirror.deviceID {
+                                    Label(device.localizedName, systemImage: "checkmark")
+                                } else {
+                                    Text(device.localizedName)
                                 }
                             }
-                        } label: {
-                            Image(systemName: "camera.rotate")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.90))
-                                .frame(width: 22, height: 22)
-                                .contentShape(Circle())
                         }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
-                        .help("Select camera")
-                        .accessibilityLabel("Select camera")
+                    } label: {
+                        Image(systemName: "camera.rotate")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.90))
+                            .frame(width: 22, height: 22)
+                            .contentShape(Circle())
                     }
-
-                    if mirror.snapshotAvailable {
-                        cameraControl("Save snapshot", symbol: "camera.fill", active: false) {
-                            mirror.snapshot(mirrored: mirrored)
-                        }
-                        .disabled(mirror.takingSnapshot)
-                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Select camera")
+                    .accessibilityLabel("Select camera")
                 }
-                .padding(2.5)
-                .notchGlass(in: Capsule(), tint: .black.opacity(0.35))
-            }
 
-            Button {
-                mirror.stop()
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.88))
-                    .frame(width: 24, height: 24)
-                    .notchGlass(in: Circle(), tint: .black.opacity(0.35), interactive: true)
+                if mirror.snapshotAvailable {
+                    cameraControl("Save snapshot", symbol: "camera.fill", active: false) {
+                        mirror.snapshot(mirrored: mirrored)
+                    }
+                    .disabled(mirror.takingSnapshot)
+                }
             }
-            .buttonStyle(.plain)
-            .help("Close camera mirror")
-            .accessibilityLabel("Close camera mirror")
+            .padding(2.5)
+            .background(.black.opacity(0.48), in: Capsule())
+            .notchGlass(in: Capsule(), tint: .black.opacity(0.35))
         }
     }
 
@@ -451,7 +472,7 @@ struct CameraMirror: View {
                 .frame(width: 22, height: 22)
                 .background(active ? Color.white.opacity(0.22) : Color.clear, in: Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NotchButtonStyle(radius: 11))
         .help(label)
         .accessibilityLabel(label)
     }
@@ -467,38 +488,24 @@ struct CameraUnavailableView: View {
         VStack(spacing: 8) {
             Image(systemName: denied ? "video.slash.fill" : "camera.fill")
                 .font(.system(size: 22, weight: .light))
-                .foregroundStyle(Color(red: 0.72, green: 0.63, blue: 1.0).opacity(0.85))
+                .foregroundStyle(NotchDesign.camera)
             Text(message)
-                .font(.system(size: 11))
-                .foregroundStyle(.white.opacity(0.70))
+                .font(NotchDesign.supporting)
+                .foregroundStyle(NotchDesign.secondaryText)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 18)
             HStack(spacing: 8) {
-                if showRetry {
-                    Button("Try Again", action: retry)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
                 if denied {
-                    Button("Camera Settings") {
+                    Action("Camera Settings", icon: "gearshape", color: NotchDesign.camera) {
                         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
                             NSWorkspace.shared.open(url)
                         }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
                 }
+                if showRetry { Button("Try Again", action: retry).buttonStyle(.borderless) }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-private struct CameraEmbeddedModifier: ViewModifier {
-    let enabled: Bool
-    func body(content: Content) -> some View {
-        if enabled { content.dynamicNotchCard() }
-        else { content }
     }
 }

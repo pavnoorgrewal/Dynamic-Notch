@@ -30,8 +30,10 @@
   function current() {
     const video = videoID();
     if (!video || document.querySelector(".html5-video-player.ad-showing")) return null;
+    const previous = globalThis[key];
     const elements = [...document.querySelectorAll("video, audio")].filter(
-      item => !item.ended && item.readyState >= 1 && (!item.paused || item.currentTime > 0)
+      item => !item.ended && item.readyState >= 1 &&
+        (!item.paused || item.currentTime > 0 || (previous?.video === video && previous.element === item))
     );
     const element = elements.find(item => !item.paused) ?? elements[0];
     if (!element) return null;

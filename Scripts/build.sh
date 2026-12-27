@@ -60,13 +60,21 @@ if [[ -n "$identity" ]]; then
     ditto -c -k --keepParent "$bundle" "$stage/Notarization.zip"
     xcrun notarytool submit "$stage/Notarization.zip" --keychain-profile "$profile" --wait
     xcrun stapler staple "$bundle"
-    xcrun stapler validate "$bundle"
-    spctl --assess --type execute --verbose "$bundle"
+    ditto -c -k --keepParent "$bundle" "$stage/Dynamic-Notch-macOS.zip"
 else
     codesign --force --sign - "$bundle"
+    ditto -c -k --keepParent --norsrc --noextattr "$bundle" "$stage/Dynamic-Notch-macOS.zip"
 fi
-codesign --verify --strict "$bundle"
-ditto -c -k --keepParent --norsrc --noextattr "$bundle" "$stage/Dynamic-Notch-macOS.zip"
+
+# Verify the copy delivered to users, including any stapled notarization ticket.
+ditto -x -k "$stage/Dynamic-Notch-macOS.zip" "$stage/Verification"
+archived_bundle="$stage/Verification/Dynamic Notch.app"
+codesign --verify --deep --strict "$archived_bundle"
+if [[ -n "$identity" ]]; then
+    xcrun stapler validate "$archived_bundle"
+    spctl --assess --type execute --verbose "$archived_bundle"
+fi
+
 destination="$PWD/dist/Dynamic Notch.app"
 if [[ -e "$destination" ]]; then
     mv "$destination" "$stage/Previous.app"

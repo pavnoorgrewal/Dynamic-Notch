@@ -95,6 +95,7 @@ final class WeatherTests: XCTestCase {
         XCTAssertEqual(WeatherUnit.fahrenheit.format(celsius: 18.8889, includeUnit: false), "66°")
         XCTAssertEqual(WeatherUnit.fahrenheit.formatWind(kmh: 16.0934), "10 mph")
         XCTAssertEqual(WeatherUnit.celsius.formatWind(kmh: 16.0934), "16 km/h")
+        XCTAssertEqual(WeatherUnit.fahrenheit.format(celsius: 1e100), "—")
     }
 
     func testConditionSymbolsAndTitles() {
@@ -258,6 +259,29 @@ final class WeatherTests: XCTestCase {
             [.media], [.camera], [.weather]
         ])
         XCTAssertTrue(loadedHome.isValid)
+    }
+
+    @MainActor
+    func testClosingSearchDiscardsLateCityResults() async throws {
+        let tracker = RequestTracker()
+        let data = Data(#"{"results":[{"id":123,"name":"Oslo","latitude":59.91,"longitude":10.75}]}"#.utf8)
+        await tracker.setDefault { request in
+            try? await Task.sleep(for: .milliseconds(130))
+            return (data, self.httpOK(request.url!))
+        }
+        let store = WeatherStore(defaults: makeDefaults(), fetcher: { try await tracker.recordAndHandle($0) })
+        store.search("Oslo")
+        XCTAssertTrue(store.searching)
+        for _ in 0..<30 {
+            if await tracker.count > 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        store.clearSearch()
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertFalse(store.searching)
+        XCTAssertFalse(store.busy)
+        XCTAssertTrue(store.results.isEmpty)
+        XCTAssertNil(store.city)
     }
 
     @MainActor

@@ -83,8 +83,8 @@ final class HomePresentationTests: XCTestCase {
         XCTAssertEqual(small.midX, idle.midX)
         XCTAssertEqual(small.maxY, idle.maxY)
         state.setWidget(.shelf, enabled: false)
-        XCTAssertEqual(NotchDock.Destination.allCases, [.home, .dropBox])
-        XCTAssertEqual(NotchDock.Destination.allCases.map(\.title), ["Home", "Drop Box"])
+        XCTAssertEqual(NotchPage.allCases, [.home, .dropBox])
+        XCTAssertEqual(NotchPage.allCases.map(\.title), ["Home", "Drop Box"])
         XCTAssertTrue((78...96).contains(NotchDock.width))
     }
 }

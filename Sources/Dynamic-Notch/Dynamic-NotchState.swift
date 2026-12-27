@@ -47,20 +47,45 @@ enum DynamicNotchTab: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-enum NotchPage: CaseIterable {
-    case home, dropBox
-}
-
 @MainActor
 final class DynamicNotchState: ObservableObject {
     let defaults: UserDefaults
-    @Published var expanded = false
+    @Published var expanded = false {
+        didSet { if oldValue != expanded { updateCameraVisibility() } }
+    }
     @Published var hoverAcknowledged = false
     @Published var compactMediaPreview = false
     @Published private(set) var compactTransportFeedback: MediaCommand?
     private var feedbackTask: Task<Void, Never>?
     @Published var shelfDropTargeted = false
-    @Published private(set) var dropAcceptance = 0
+    @Published private(set) var dropPreview: DropPreview?
+
+    struct DropPreview: Equatable {
+        let route: NotchRoute
+        let wasExpanded: Bool
+    }
+
+    var fileDragInProgress: Bool { fileDragTargeted || shelfDropTargeted || dropPreview != nil }
+    var dropPreviewCanRestore: Bool {
+        dropPreview != nil && !fileDragTargeted && !shelfDropTargeted && pendingShelfBatches == 0
+    }
+
+    func beginDropPreview() {
+        if dropPreview == nil && (!expanded || page != .dropBox) {
+            dropPreview = DropPreview(route: route, wasExpanded: expanded)
+        }
+        restoreRoute(.dropBox)
+    }
+
+    /// Restore the route from before an abandoned drop and report whether it was compact.
+    @discardableResult
+    func endDropPreview() -> Bool {
+        guard dropPreviewCanRestore, let preview = dropPreview else { return false }
+        dropPreview = nil
+        guard page == .dropBox else { return false }
+        restoreRoute(preview.route)
+        return !preview.wasExpanded
+    }
 
     @Published var fileDragTargeted = false
     @Published private(set) var compactActivity: CompactActivity = .otherwise
@@ -127,20 +152,40 @@ final class DynamicNotchState: ObservableObject {
         }
     }
 
-    @Published private(set) var route: NotchRoute = .home
+    @Published private(set) var route: NotchRoute = .home {
+        didSet { updateCameraVisibility() }
+    }
     var page: NotchPage { route.page }
     var detail: NotchDetail? {
         if case .detail(let detail) = route { return detail }
         return nil
     }
 
+    private func updateCameraVisibility() {
+        let onCamera = (detail == .camera && homeLayout.contains(.camera)) ||
+            (detail == .systemCamera && homeLayout.contains(.system))
+        let visible = expanded && onCamera && widgetIsEnabled(.camera)
+        guard visible != cameraVisible else { return }
+        cameraVisible = visible
+        if !visible { camera.stop() }
+    }
+
+    func activateCamera(for detail: NotchDetail) {
+        guard cameraVisible, self.detail == detail else { return }
+        camera.start()
+    }
+
     func showPage(_ page: NotchPage) {
+        if dropPreview != nil { dropPreview = nil }
         restoreRoute(page == .home ? .home : .dropBox)
     }
 
     func restoreRoute(_ route: NotchRoute) {
         if self.route != route { self.route = route }
         reconcileDestination()
+        if detail == .newEvent, agenda.composerDraft == nil {
+            agenda.composerDraft = CalendarComposerDraft(agenda: agenda)
+        }
         if page == .home { shelfDropTargeted = false }
     }
 
@@ -152,7 +197,11 @@ final class DynamicNotchState: ObservableObject {
     @discardableResult
     func goBack() -> Bool {
         guard let detail else { return false }
-        restoreRoute(detail.parent)
+        if detail == .reminders, reminders.editor.composing {
+            reminders.editor.composing = false
+        } else {
+            restoreRoute(detail.parent)
+        }
         return true
     }
 
@@ -161,12 +210,14 @@ final class DynamicNotchState: ObservableObject {
         showDetail(.calendar)
     }
 
-    @Published var dashboardPage = 0
     @Published var dashboard: DashboardLayout {
         didSet { save(dashboard, "Notch.dashboard.v2") }
     }
     @Published var homeLayouts: HomeLayouts {
-        didSet { save(homeLayouts, HomeLayouts.storageKey) }
+        didSet {
+            save(homeLayouts, HomeLayouts.storageKey)
+            reconcileDestination()
+        }
     }
 
     var experience: NotchExperience { advanced.options.experience }
@@ -184,14 +235,9 @@ final class DynamicNotchState: ObservableObject {
         return visible
     }
 
-    var libraryLayout: DashboardLayout {
-        var layout = dashboard
-        for widget in experience.hiddenWidgets { layout.remove(widget) }
-        let placed = Set(layout.pages.flatMap { $0.map(\.widget) })
-        for widget in DashboardWidget.visibleCases where !placed.contains(widget) && widgetIsEnabled(widget) {
-            for page in layout.pages.indices where layout.place(widget, page: page) { break }
-        }
-        return layout
+    var availableHomeWidgets: [DashboardWidget] {
+        let layout = homeLayouts.current
+        return DashboardWidget.visibleCases.filter { widgetIsEnabled($0) && !layout.contains($0) }
     }
 
     func widgetIsEnabled(_ widget: DashboardWidget) -> Bool { !experience.hiddenWidgets.contains(widget) }
@@ -223,6 +269,10 @@ final class DynamicNotchState: ObservableObject {
         guard let detail else { return }
         if let widget = detail.widget, !widgetIsEnabled(widget) || !homeLayout.contains(widget) {
             route = .home
+        } else if detail == .systemCamera && !widgetIsEnabled(.camera) {
+            route = detail.parent
+        } else if detail == .systemWeather && !widgetIsEnabled(.weather) {
+            route = detail.parent
         } else if detail == .workspace && !workspaceEnabled {
             route = .home
         }
@@ -250,11 +300,6 @@ final class DynamicNotchState: ObservableObject {
     func frame(in layout: DisplayLayout, presentation: NotchPresentation? = nil) -> NSRect {
         let resolved = presentation ?? self.presentation
         switch resolved {
-        case .mediaPreview:
-            let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-            let label = compactMetadata.map { $0.title + " " + $0.artist } ?? ""
-            let width = ceil((label as NSString).size(withAttributes: [.font: font]).width) + 76
-            return layout.frame(for: resolved, metadataWidth: width)
         case .expanded(.today, nil), .expanded(.shelf, _):
             let size = homePresentationLayout.measured(mediaAvailable: hasMediaSession,
                                                        agendaHasEvents: !agenda.upcoming.isEmpty || (!agenda.today && !agenda.events.isEmpty))
@@ -267,11 +312,14 @@ final class DynamicNotchState: ObservableObject {
 
     let awake: StayAwake
     let reminders: RemindersStore
+    let camera: MirrorSession
+    private var cameraVisible = false
     let advanced: AdvancedPreferences
 
     @Published var workspaceEnabled: Bool {
         didSet {
             defaults.set(workspaceEnabled, forKey: "Notch.workspaceEnabled")
+            reconcileDestination()
         }
     }
     @Published var classicAppearance: Bool {
@@ -292,19 +340,11 @@ final class DynamicNotchState: ObservableObject {
         didSet { defaults.set(compactDock, forKey: "Notch.compactDock") }
     }
 
-    var visibleTabs: [DynamicNotchTab] {
-        tabOrder.filter { tab in
-            guard tabIsEnabled(tab) else { return false }
-            return switch tab {
-            case .workspace: workspaceEnabled
-            case .agenda, .media, .system: !compactDock
-            default: true
-            }
-        }
-    }
+
     @Published private(set) var files: [ShelfFile] { didSet { save(files, "Cove.files") } }
     @Published private(set) var shelfMessage: String?
     @Published private(set) var shelfReceipt: String?
+    @Published private var pendingShelfBatches = 0
     private var shelfFeedbackTask: Task<Void, Never>?
     private var shelfRevision = 0
 
@@ -359,11 +399,13 @@ final class DynamicNotchState: ObservableObject {
     private var clock: Timer?
     private var namedTimerObserver: AnyCancellable?
 
-    @MainActor init(defaults: UserDefaults = .standard, media: MediaStore? = nil, agenda: AgendaStore? = nil) {
+    @MainActor init(defaults: UserDefaults = .standard, media: MediaStore? = nil, agenda: AgendaStore? = nil,
+                    camera: MirrorSession? = nil, weather: WeatherStore? = nil, reminders: RemindersStore? = nil) {
         self.defaults = defaults
         self.agenda = agenda ?? AgendaStore(defaults: defaults)
         awake = StayAwake()
-        reminders = RemindersStore(backend: EventKitReminders())
+        self.reminders = reminders ?? RemindersStore(backend: EventKitReminders())
+        self.camera = camera ?? MirrorSession()
         advanced = AdvancedPreferences(defaults: defaults)
         self.media = media ?? MediaStore(defaults: defaults)
         let legacy = DashboardLayout.load(defaults.data(forKey: "Notch.dashboard.v2"))
@@ -390,7 +432,7 @@ final class DynamicNotchState: ObservableObject {
         }
         tabOrder = order
         idleArt = defaults.data(forKey: "Notch.idleArt").flatMap { try? JSONDecoder().decode(ShelfFile.self, from: $0) }
-        weather = WeatherStore(defaults: defaults)
+        self.weather = weather ?? WeatherStore(defaults: defaults)
         alerts = NotchAlerts(defaults: defaults)
         files = Self.load("Cove.files", from: defaults)
         focusTotal = defaults.data(forKey: "Notch.focusTotal").flatMap { try? JSONDecoder().decode(FocusTotal.self, from: $0) } ?? .init()
@@ -402,7 +444,7 @@ final class DynamicNotchState: ObservableObject {
             storeFocus(FocusSession(mode: restored.mode, minutes: restored.duration / 60))
         }
         save(homeLayouts, HomeLayouts.storageKey)
-        workspace.setEnabled(true)
+        workspace.setEnabled(widgetIsEnabled(.clipboard) && advanced.options.enabled)
         namedTimerObserver = timerBoard.$timers
             .map { $0.compactMap(\.deadline).min() }
             .removeDuplicates()
@@ -411,17 +453,12 @@ final class DynamicNotchState: ObservableObject {
         scheduleClock()
     }
 
-    func moveTab(_ tab: DynamicNotchTab, by offset: Int) {
-        let tabs = visibleTabs
-        guard let current = tabs.firstIndex(of: tab), tabs.indices.contains(current + offset),
-              let from = tabOrder.firstIndex(of: tab),
-              let to = tabOrder.firstIndex(of: tabs[current + offset]) else { return }
-        tabOrder.swapAt(from, to)
+
+    // Keep older archive order data available for round trips.
+    func updateTabOrder(_ order: [DynamicNotchTab]) {
+        var seen = Set<DynamicNotchTab>()
+        tabOrder = (order + DynamicNotchTab.allCases).filter { seen.insert($0).inserted }
     }
-
-    func resetTabOrder() { tabOrder = DynamicNotchTab.allCases }
-
-    func updateTabOrder(_ order: [DynamicNotchTab]) { tabOrder = order }
 
     func selectIdleArt() {
         let panel = NSOpenPanel()
@@ -612,7 +649,7 @@ final class DynamicNotchState: ObservableObject {
             identifiers.first(where: { provider.hasItemConformingToTypeIdentifier($0) }).map { (provider, $0) }
         }
         guard !matching.isEmpty else { return false }
-        dropAcceptance &+= 1
+        pendingShelfBatches += 1
         let revision = shelfRevision
         let batch = DispatchGroup()
         var urls = [URL?](repeating: nil, count: matching.count)
@@ -629,7 +666,9 @@ final class DynamicNotchState: ObservableObject {
         }
         batch.notify(queue: .main) { [weak self] in
             guard let self, self.shelfRevision == revision else { return }
+            if urls.contains(where: { $0 != nil }) { self.dropPreview = nil }
             self.storeDrop(urls)
+            self.pendingShelfBatches -= 1
         }
         return true
     }
@@ -640,10 +679,13 @@ final class DynamicNotchState: ObservableObject {
     }
 
     private func storeDrop(_ results: [URL?]) {
-        func standardized(_ url: URL) -> URL { url.isFileURL ? url.standardizedFileURL : url }
-        var existing = Set(files.map { standardized($0.url) })
+        func identity(_ url: URL) -> URL {
+            url.isFileURL ? url.resolvingSymlinksInPath().standardizedFileURL : url
+        }
+        var existing = Set(files.map { identity($0.url) })
         let valid = results.compactMap { $0 }
-        let added = valid.map(standardized).filter { existing.insert($0).inserted }.map(ShelfFile.init)
+        let added = valid.filter { existing.insert(identity($0)).inserted }
+            .map { ShelfFile($0.isFileURL ? $0.standardizedFileURL : $0) }
         if !added.isEmpty { files.append(contentsOf: added) }
 
         let failed = results.count - valid.count
@@ -660,6 +702,7 @@ final class DynamicNotchState: ObservableObject {
 
     func clearShelf() {
         shelfRevision += 1
+        pendingShelfBatches = 0
         files = []
         shelfMessage = nil
         shelfReceipt = nil

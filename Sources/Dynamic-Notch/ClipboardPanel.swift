@@ -57,8 +57,6 @@ struct ClipboardSettings: View {
 struct ClipboardPanel: View {
     @ObservedObject var store: WorkspaceStore
     var showsHeader = true
-    @State private var query = ""
-    @State private var filter = "All"
     @State private var copied: UUID?
     @State private var editing: UUID?
     @State private var tags = ""
@@ -67,10 +65,10 @@ struct ClipboardPanel: View {
     private var entries: [WorkspaceClip] {
         store.clips.filter { entry in
             let entryTags = entry.tags ?? []
-            let matchesFilter = filter == "All" || (filter == "Favorites" && entry.favorite == true) ||
-                filter == entry.category.rawValue || entryTags.contains(filter)
-            return matchesFilter && (query.isEmpty || entry.text.localizedCaseInsensitiveContains(query) ||
-                entryTags.contains { $0.localizedCaseInsensitiveContains(query) })
+            let matchesFilter = store.clipboardFilter == "All" || (store.clipboardFilter == "Favorites" && entry.favorite == true) ||
+                store.clipboardFilter == entry.category.rawValue || entryTags.contains(store.clipboardFilter)
+            return matchesFilter && (store.clipboardQuery.isEmpty || entry.text.localizedCaseInsensitiveContains(store.clipboardQuery) ||
+                entryTags.contains { $0.localizedCaseInsensitiveContains(store.clipboardQuery) })
         }
     }
 
@@ -80,32 +78,36 @@ struct ClipboardPanel: View {
                 if showsHeader { Label("Clipboard", systemImage: "clipboard").font(.system(size: 14, weight: .semibold)) }
                 HStack(spacing: 5) {
                     Image(systemName: "magnifyingglass").font(.system(size: 10, weight: .semibold)).foregroundStyle(muted)
-                    TextField("Search", text: $query).textFieldStyle(.plain)
+                    TextField("Search", text: $store.clipboardQuery).textFieldStyle(.plain)
                         .font(.system(size: 11))
                         .accessibilityLabel("Search clipboard")
-                    if !query.isEmpty {
-                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                    if !store.clipboardQuery.isEmpty {
+                        Button { store.clipboardQuery = "" } label: { Image(systemName: "xmark.circle.fill") }
                             .buttonStyle(NotchButtonStyle())
                             .accessibilityLabel("Clear clipboard search")
                     }
                 }
                 .padding(.horizontal, 8).frame(height: 23)
-                .notchGlass(in: Capsule(), tint: .teal.opacity(0.10))
+                .notchGlass(in: Capsule(), tint: NotchDesign.clipboard.opacity(0.12))
 
                 Toggle("Capture", isOn: $store.capture).toggleStyle(.switch).controlSize(.small)
-                    .font(.system(size: 10, weight: .medium))
-                    .help("Save copied content locally")
+                    .font(NotchDesign.caption)
+                    .disabled(!store.captureAvailable)
+                    .help("Save copied content locally. Pause and retention are in Clipboard Settings.")
             }
             filterBar
             if entries.isEmpty {
-                EmptyNotice(icon: "clipboard", title: query.isEmpty && filter == "All" ? "No saved clips" : "No matching clips",
-                            detail: store.capture ? "Copied content appears here." : "Turn on Capture to save new clipboard entries.")
+                EmptyNotice(icon: "clipboard", title: store.clipboardQuery.isEmpty && store.clipboardFilter == "All" ? "No saved clips" : "No matching clips",
+                            detail: emptyMessage,
+                            tint: NotchDesign.clipboard)
             } else {
                 GeometryReader { geometry in
+                    let height = min(132, max(0, geometry.size.height - 4))
                     ScrollView(.horizontal) {
                         LazyHStack(spacing: 9) {
                             ForEach(entries) { entry in
-                                card(entry, height: min(132, max(78, geometry.size.height - 4)))
+                                if height >= 78 { card(entry, height: height) }
+                                else { compactCard(entry, height: height) }
                             }
                         }
                         .padding(.vertical, 2)
@@ -114,12 +116,17 @@ struct ClipboardPanel: View {
                     .scrollTargetBehavior(.viewAligned)
                     .scrollIndicators(.hidden)
                 }
-                .id(filter)
+                .id(store.clipboardFilter)
                 .transition(.opacity)
             }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: filter)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: store.clipboardFilter)
         .onAppear { store.trimHistory() }
+        .task(id: copied) {
+            guard copied != nil else { return }
+            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            copied = nil
+        }
         .alert("Edit tags", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
             TextField("Tags separated by commas", text: $tags)
             Button("Save") {
@@ -132,27 +139,34 @@ struct ClipboardPanel: View {
         }
     }
 
+    private var emptyMessage: String {
+        if !store.clipboardQuery.isEmpty || store.clipboardFilter != "All" { return "Try another search or filter." }
+        if !store.captureAvailable { return "Enable Clipboard in Settings to capture new clips." }
+        if store.paused && store.capture { return "Capture is paused in Clipboard Settings." }
+        return store.isCapturing ? "Copied content appears here." : "Turn on Capture to save new clipboard entries."
+    }
+
     private var filterBar: some View {
         HStack(spacing: 6) {
             ScrollView(.horizontal) {
                 HStack(spacing: 4) {
                     ForEach(["All", "Favorites"] + ClipKind.allCases.map(\.rawValue), id: \.self) { name in
-                        Button { filter = name } label: {
+                        Button { store.clipboardFilter = name } label: {
                             Text(name).font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(filter == name ? paper : muted)
+                                .foregroundStyle(store.clipboardFilter == name ? paper : muted)
                                 .padding(.horizontal, 8).frame(height: 22)
-                                .background(.white.opacity(filter == name ? 0.17 : 0.055), in: Capsule())
+                                .background(.white.opacity(store.clipboardFilter == name ? 0.17 : 0.055), in: Capsule())
                         }
                         .buttonStyle(NotchButtonStyle(radius: 11))
-                        .accessibilityAddTraits(filter == name ? .isSelected : [])
+                        .accessibilityAddTraits(store.clipboardFilter == name ? .isSelected : [])
                     }
                 }
             }
             .scrollIndicators(.hidden)
             let tagNames = Set(store.clips.flatMap { $0.tags ?? [] }).sorted()
             if !tagNames.isEmpty {
-                Menu(tagNames.contains(filter) ? filter : "Tags") {
-                    ForEach(tagNames, id: \.self) { tag in Button(tag) { filter = tag } }
+                Menu(tagNames.contains(store.clipboardFilter) ? store.clipboardFilter : "Tags") {
+                    ForEach(tagNames, id: \.self) { tag in Button(tag) { store.clipboardFilter = tag } }
                 }.fixedSize()
             }
         }
@@ -172,15 +186,7 @@ struct ClipboardPanel: View {
                     Text(date, style: .relative).font(.system(size: 9)).lineLimit(1)
                 }
                 Spacer(minLength: 1)
-                IconAction(entry.favorite == true ? "Remove favorite" : "Add favorite",
-                           icon: entry.favorite == true ? "star.fill" : "star", diameter: 20) {
-                    store.toggleFavorite(entry.id)
-                }
-                IconAction(copied == entry.id ? "Copied" : "Copy",
-                           icon: copied == entry.id ? "checkmark" : "document.on.document", diameter: 20) {
-                    store.copy(entry)
-                    copied = entry.id
-                }
+                clipActions(entry)
             }
             .foregroundStyle(muted)
             .padding(.horizontal, 6)
@@ -190,11 +196,52 @@ struct ClipboardPanel: View {
         .background(NotchDesign.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: 12)
-            .strokeBorder(accent.opacity(copied == entry.id ? 0.45 : 0)).allowsHitTesting(false) }
-        .contextMenu {
-            Button("Edit tags…") { tags = (entry.tags ?? []).joined(separator: ", "); editing = entry.id }
-            Button("Delete", role: .destructive) { store.remove(entry.id) }
+            .strokeBorder(NotchDesign.clipboard.opacity(copied == entry.id ? 0.45 : 0)).allowsHitTesting(false) }
+        .contextMenu { clipMenu(entry) }
+    }
+
+    private func compactCard(_ entry: WorkspaceClip, height: CGFloat) -> some View {
+        let summary = switch entry.category {
+        case .file: URL(string: entry.text)?.lastPathComponent ?? entry.text
+        case .link: URL(string: entry.text)?.host() ?? entry.text
+        default: entry.text
         }
+        return HStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(summary).font(NotchDesign.caption).foregroundStyle(paper).lineLimit(1)
+                if height >= 31 {
+                    Text(entry.category.rawValue)
+                        .font(.system(size: 9, weight: .medium)).foregroundStyle(muted).lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onDrag { drag(entry) }
+            clipActions(entry)
+        }
+        .padding(.horizontal, 7)
+        .frame(width: 153, height: height)
+        .background(NotchDesign.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contextMenu { clipMenu(entry) }
+    }
+
+    @ViewBuilder private func clipActions(_ entry: WorkspaceClip) -> some View {
+        IconAction(entry.favorite == true ? "Remove favorite" : "Add favorite",
+                   icon: entry.favorite == true ? "star.fill" : "star", diameter: 20) {
+            store.toggleFavorite(entry.id)
+        }
+        IconAction(copied == entry.id ? "Copied" : "Copy",
+                   icon: copied == entry.id ? "checkmark" : "document.on.document", diameter: 20) {
+            store.copy(entry)
+            copied = entry.id
+        }
+    }
+
+    @ViewBuilder private func clipMenu(_ entry: WorkspaceClip) -> some View {
+        Button("Edit tags…") {
+            tags = (entry.tags ?? []).joined(separator: ", ")
+            editing = entry.id
+        }
+        Button("Delete", role: .destructive) { store.remove(entry.id) }
     }
 
     @ViewBuilder private func preview(_ entry: WorkspaceClip, height: CGFloat) -> some View {

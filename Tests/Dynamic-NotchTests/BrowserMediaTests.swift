@@ -2,6 +2,67 @@ import XCTest
 @testable import DynamicNotch
 
 final class BrowserMediaTests: XCTestCase {
+    @MainActor
+    func testBrowserKeepsTransportAndSeekIndependentAndInvalidatesOldTracks() throws {
+        let suite = "Notch.BrowserCommands." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "Notch.browserMedia")
+        let store = MediaStore(defaults: defaults, running: { _ in false }, run: { _ in (0, "") },
+                               musicCover: { _ in nil }, polls: false)
+        let instance = UUID()
+        let video = playback()
+        let packet = BrowserPacket(source: .firefox, report: .init(instance: instance, media: video))
+        store.receiveBrowser(packet)
+        let revision = store.playbackRevision
+        XCTAssertTrue(store.send(.toggle))
+        store.seek(to: 22)
+        store.seek(to: 49)
+        XCTAssertEqual(store.receiveBrowser(packet).command?.action, .toggle)
+        XCTAssertEqual(store.receiveBrowser(packet).command, .init(id: video.id, action: .seek, position: 49))
+        XCTAssertNil(store.receiveBrowser(packet).command)
+        XCTAssertEqual(store.playbackRevision, revision)
+
+        store.seek(to: 10)
+        XCTAssertTrue(store.send(.toggle))
+        let newVideo = BrowserPacket(source: .firefox, report: .init(instance: instance, media: playback()))
+        XCTAssertNil(store.receiveBrowser(newVideo).command)
+        XCTAssertNil(store.receiveBrowser(packet).command)
+        XCTAssertGreaterThan(store.playbackRevision, revision)
+    }
+
+    @MainActor
+    func testDesktopTransportTargetsTheSelectedAppleMusicOrSpotifyAdapter() async throws {
+        for source: MediaSource in [.music, .spotify] {
+            let suite = "Notch.DesktopCommands." + UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let actions = ["playpause", "set player position to 42", "previous track", "next track"]
+            let sent = expectation(description: "\(source) transport commands")
+            sent.expectedFulfillmentCount = actions.count
+            let lock = NSLock()
+            var delivered: [String] = []
+            let metadata = ["paused", "Fixture", "Artist", "20", "120", "id", "", ""].joined(separator: "\u{1e}")
+            let store = MediaStore(defaults: defaults, running: { $0 == source }, run: { script in
+                if script.contains("tell application id \"\(source.bundleID)\""),
+                   let action = actions.first(where: { script.contains("\n        \($0)\n") }) {
+                    lock.withLock { delivered.append(action) }
+                    sent.fulfill()
+                }
+                return (0, metadata)
+            }, musicCover: { _ in nil }, polls: false)
+            store.refresh()
+            for _ in 0..<35 where !store.live { try await Task.sleep(for: .milliseconds(15)) }
+            XCTAssertEqual(store.source, source)
+            XCTAssertTrue(store.send(.toggle))
+            store.seek(to: 42)
+            XCTAssertTrue(store.send(.previous))
+            XCTAssertTrue(store.send(.next))
+            await fulfillment(of: [sent], timeout: 2)
+            XCTAssertEqual(lock.withLock { delivered }, actions)
+        }
+    }
+
     private func playback(id: UUID = UUID(), playing: Bool = true, seek: Bool = true, duration: Double? = 220,
                           artwork: String? = nil) -> BrowserPlayback {
         BrowserPlayback(id: id, title: "Video title", artist: "Creator", album: "", artwork: artwork,

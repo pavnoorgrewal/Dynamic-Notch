@@ -24,10 +24,20 @@ struct WorkspaceClip: Codable, Identifiable {
 }
 
 final class WorkspaceStore: ObservableObject {
+    @Published var clipboardQuery = ""
+    @Published var clipboardFilter = "All"
+    @Published var noteSelection: UUID?
+    @Published var noteQuery = ""
+    @Published var workspaceSection = WorkspaceSection.notes
+    @Published var taskDraft = ""
+    @Published var clipDraft = ""
+
     private let defaults: UserDefaults
+    private let pasteboard: NSPasteboard
     private var monitor: AnyCancellable?
     private var changeCount = 0
-    private var enabled = false
+    @Published private(set) var captureAvailable = false
+    var isCapturing: Bool { captureAvailable && capture && !paused }
     private var updatingHistoryPolicy = false
 
     @Published var note: String { didSet { defaults.set(note, forKey: "Cove.note") } }
@@ -48,8 +58,9 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    init(defaults: UserDefaults) {
+    init(defaults: UserDefaults, pasteboard: NSPasteboard = .general) {
         self.defaults = defaults
+        self.pasteboard = pasteboard
         notes = Self.load(defaults, key: "Notch.notes")
         captureLimit = defaults.object(forKey: "Notch.clipLimit") as? Int ?? 50
         retentionDays = defaults.object(forKey: "Notch.clipRetentionDays") as? Int ?? 0
@@ -63,8 +74,8 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func setEnabled(_ enabled: Bool) {
-        guard self.enabled != enabled else { return }
-        self.enabled = enabled
+        guard captureAvailable != enabled else { return }
+        captureAvailable = enabled
         updateMonitor()
     }
 
@@ -87,7 +98,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func copy(_ clip: WorkspaceClip) {
-        let board = NSPasteboard.general
+        let board = pasteboard
         board.clearContents()
         if clip.category == .image, let data = clip.payload {
             board.setData(data, forType: .png)
@@ -140,15 +151,15 @@ final class WorkspaceStore: ObservableObject {
     private func updateMonitor() {
         monitor?.cancel()
         monitor = nil
-        guard capture, enabled, !paused else { return }
-        changeCount = NSPasteboard.general.changeCount
+        guard isCapturing else { return }
+        changeCount = pasteboard.changeCount
         monitor = Timer.publish(every: 0.8, on: .main, in: .common).autoconnect().sink { [weak self] _ in
             self?.capturePasteboard()
         }
     }
 
     private func capturePasteboard() {
-        let board = NSPasteboard.general
+        let board = pasteboard
         guard changeCount != board.changeCount else { return }
         changeCount = board.changeCount
         let sensitive: [NSPasteboard.PasteboardType] = ["org.nspasteboard.ConcealedType",
@@ -186,20 +197,18 @@ final class WorkspaceStore: ObservableObject {
     }
 }
 
+enum WorkspaceSection: String, CaseIterable {
+    case notes = "Notes", tasks = "To-dos", clips = "Clips", reader = "Reader"
+}
+
 struct WorkspaceView: View {
-    private enum Section: String, CaseIterable { case notes = "Notes", tasks = "To-dos", clips = "Clips", reader = "Reader" }
     @ObservedObject var store: WorkspaceStore
-    @State private var section = Section.notes
-    @State private var title = ""
-    @State private var clip = ""
 
     var body: some View {
-        VStack(spacing: 8) {
-            PanelHeader(tab: .workspace) {
-                PanelSegments(title: "Workspace section", options: Section.allCases, selection: $section, label: \.rawValue)
-            }
+        VStack(alignment: .leading, spacing: NotchDesign.widgetSpacing) {
+            PanelSegments(title: "Workspace section", options: WorkspaceSection.allCases, selection: $store.workspaceSection, label: \.rawValue)
             Group {
-                switch section {
+                switch store.workspaceSection {
                 case .notes: editor
                 case .tasks: tasks
                 case .clips: clips
@@ -222,7 +231,7 @@ struct WorkspaceView: View {
     private var tasks: some View {
         VStack(spacing: 7) {
             HStack {
-                TextField("New task", text: $title).textFieldStyle(.roundedBorder).onSubmit(addTask)
+                TextField("New task", text: $store.taskDraft).textFieldStyle(.roundedBorder).onSubmit(addTask)
                 Action("Add", icon: "plus", action: addTask)
             }
             if store.tasks.isEmpty {
@@ -250,7 +259,7 @@ struct WorkspaceView: View {
     private var clips: some View {
         VStack(spacing: 7) {
             HStack {
-                TextField("Save text manually", text: $clip).textFieldStyle(.roundedBorder).onSubmit(addClip)
+                TextField("Save text manually", text: $store.clipDraft).textFieldStyle(.roundedBorder).onSubmit(addClip)
                 Action("Save", icon: "plus", action: addClip)
             }
             ClipboardPanel(store: store, showsHeader: false)
@@ -258,13 +267,13 @@ struct WorkspaceView: View {
     }
 
     private func addTask() {
-        store.addTask(title)
-        title = ""
+        store.addTask(store.taskDraft)
+        store.taskDraft = ""
     }
 
     private func addClip() {
-        store.saveClip(clip)
-        clip = ""
+        store.saveClip(store.clipDraft)
+        store.clipDraft = ""
     }
 }
 

@@ -1,5 +1,13 @@
 import SwiftUI
 
+enum NotchPage: CaseIterable, Identifiable {
+    case home, dropBox
+
+    var id: Self { self }
+    var title: String { self == .home ? "Home" : "Drop Box" }
+    var symbol: String { self == .home ? "house.fill" : "tray.fill" }
+}
+
 enum NotchRoute: Hashable {
     case home
     case dropBox

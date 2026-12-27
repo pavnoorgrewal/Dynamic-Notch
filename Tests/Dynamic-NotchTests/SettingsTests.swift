@@ -40,7 +40,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(reopened.experience, original.experience)
         XCTAssertEqual(reopened.homeLayouts, original.homeLayouts)
         XCTAssertFalse(reopened.homeLayout.contains(.camera))
-        XCTAssertFalse(reopened.libraryLayout.pages.flatMap { $0 }.contains { $0.widget == .camera })
+        XCTAssertFalse(reopened.availableHomeWidgets.contains(.camera))
         XCTAssertEqual(reopened.preset(for: .focus), 35)
         reopened.openDefaultPage()
         XCTAssertEqual(reopened.page, .dropBox)

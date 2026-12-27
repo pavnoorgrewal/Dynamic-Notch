@@ -22,7 +22,7 @@ struct PlaybackScrubber: View {
                         .offset(x: min(max(0, width - 8), max(0, width * fraction - 4)))
                 }
                 if focused && !pointerFocus {
-                    Capsule().strokeBorder(color.opacity(0.85), lineWidth: 1)
+                    Capsule().strokeBorder(NotchDesign.focus, lineWidth: 1.5)
                         .frame(height: 8)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
@@ -79,13 +79,20 @@ struct NotchTransportButton: View {
     var body: some View {
         let size: CGFloat = primary ? 31 : 28
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: primary ? 19 : 14, weight: .semibold))
-                .foregroundStyle(primary ? .white : paper.opacity(0.88))
-                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-                .frame(width: size, height: size)
-                .contentShape(Circle())
-                .animation(reduceMotion ? nil : NotchMotion.press, value: symbol)
+            Group {
+                if primary {
+                    Image(systemName: symbol)
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                } else {
+                    paper.opacity(0.88)
+                        .mask { Image(systemName: symbol).font(.system(size: 14, weight: .semibold)) }
+                }
+            }
+            .frame(width: size, height: size)
+            .contentShape(Circle())
+            .animation(reduceMotion ? nil : NotchMotion.press, value: symbol)
         }
         .buttonStyle(NotchButtonStyle(radius: size / 2))
         .help(title)
@@ -187,12 +194,16 @@ struct HomeNowPlaying: View {
     @AppStorage("Notch.mediaIndicator") private var showsIndicator = true
     @State private var seekDraft: Double?
     @Environment(\.notchIsClosing) private var isClosing
+    @Environment(\.colorSchemeContrast) private var contrast
 
-    private var tint: Color { artworkTint ? media.artworkAccent.map(Color.init(nsColor:)) ?? baseTint : baseTint }
+    private var tint: Color {
+        NotchDesign.playbackTint(artworkTint ? media.artworkAccent : nil, fallback: baseTint, contrast: contrast)
+    }
 
     var body: some View {
         Group {
             if let track = media.track {
+                let revision = media.playbackRevision
                 VStack(alignment: .leading, spacing: 3) {
                     Button(action: media.openPlayer) {
                         HStack(spacing: 8) {
@@ -221,9 +232,11 @@ struct HomeNowPlaying: View {
                                 Text(time(position))
                                 if media.canSeek {
                                     PlaybackScrubber(fraction: position / duration, keyboardStep: min(1, 5 / duration), color: tint) { fraction, done in
+                                        guard media.playbackRevision == revision, media.canSeek else { return }
                                         if done { media.seek(to: duration * fraction) }
                                         seekDraft = done ? nil : duration * fraction
                                     }
+                                    .id(revision)
                                     .accessibilityLabel("Playback position")
                                     .accessibilityValue(time(position))
                                 } else {
@@ -263,15 +276,16 @@ struct HomeNowPlaying: View {
                 HStack(spacing: 7) {
                     Image(systemName: "waveform").foregroundStyle(tint)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Now Playing").font(.system(size: 11, weight: .semibold))
-                        Text(media.connectionIssue ?? "Idle").font(.system(size: 10)).foregroundStyle(muted).lineLimit(2)
+                        Text("Now Playing").font(NotchDesign.caption)
+                        Text(media.connectionIssue ?? "Nothing playing")
+                            .font(NotchDesign.supporting).foregroundStyle(muted).lineLimit(2)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contextMenu { playbackMenu }
             }
         }
-        .onChange(of: media.track?.id) { _, _ in seekDraft = nil }
+        .onChange(of: media.playbackRevision) { _, _ in seekDraft = nil }
 
     }
 
@@ -293,6 +307,23 @@ struct HomeNowPlaying: View {
     }
 }
 
+struct TrackTitleMarquee {
+    let titleWidth: CGFloat
+    let viewportWidth: CGFloat
+    static let gap: CGFloat = 24
+    private let speed = 24.0
+    private let hold = 0.9
+
+    var overflows: Bool { viewportWidth > 0 && titleWidth > viewportWidth }
+
+    func offset(at elapsed: TimeInterval) -> CGFloat {
+        guard overflows else { return 0 }
+        let distance = titleWidth + Self.gap
+        let phase = max(0, elapsed).truncatingRemainder(dividingBy: hold + distance / speed)
+        return max(0, phase - hold) * speed
+    }
+}
+
 struct ScrollingTrackTitle: View {
     let title: String
     @State private var start = Date.now
@@ -303,22 +334,26 @@ struct ScrollingTrackTitle: View {
         let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         let width = ceil((title as NSString).size(withAttributes: [.font: font]).width)
         GeometryReader { bounds in
-            if width <= bounds.size.width || reduceMotion || isClosing {
+            let marquee = TrackTitleMarquee(titleWidth: width, viewportWidth: bounds.size.width)
+            if !marquee.overflows || reduceMotion || isClosing {
                 Text(title).lineLimit(1)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             } else {
-                let span = width + 24
                 TimelineView(.animation(minimumInterval: 1 / 30)) { context in
-                    let phase = max(0, context.date.timeIntervalSince(start)).truncatingRemainder(dividingBy: span / 24 + 1)
-                    HStack(spacing: 24) {
+                    let offset = marquee.offset(at: context.date.timeIntervalSince(start))
+                    let fade = min(0.22, 9 / bounds.size.width)
+                    let leadingOpacity = 1 - min(1, offset / 9, max(0, width + TrackTitleMarquee.gap - offset) / 9)
+                    HStack(spacing: TrackTitleMarquee.gap) {
                         Text(title).frame(width: width, alignment: .leading)
                         Text(title).frame(width: width, alignment: .leading)
                     }
+                    .lineLimit(1)
                     .fixedSize()
-                    .offset(x: -max(0, phase - 1) * 24)
+                    .offset(x: -offset)
                     .frame(width: bounds.size.width, height: bounds.size.height, alignment: .leading)
-                    .mask(LinearGradient(stops: [.init(color: .white, location: 0.0),
-                                                 .init(color: .white, location: 0.92),
+                    .mask(LinearGradient(stops: [.init(color: .white.opacity(leadingOpacity), location: 0),
+                                                 .init(color: .white, location: fade),
+                                                 .init(color: .white, location: 1 - fade),
                                                  .init(color: .clear, location: 1)],
                                          startPoint: .leading, endPoint: .trailing))
                 }

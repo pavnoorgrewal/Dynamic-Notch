@@ -103,7 +103,7 @@ final class NotchTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(WorkspaceClip.self, from: archived).category, .text)
     }
 
-    func testSpringCarriesPositionAndVelocityAcrossRapidReversals() {
+    func testSpringPreservesPositionAndCompatibleVelocityAcrossRapidReversals() {
         let anchor: CGFloat = 982
         let center: CGFloat = 756
         func frame(_ size: CGSize) -> CGRect {
@@ -114,14 +114,26 @@ final class NotchTests: XCTestCase {
         let media = frame(CGSize(width: 396, height: 226))
         let clipboard = frame(CGSize(width: 650, height: 295))
         var motion = NotchFrameMotion(from: idle, to: dashboard, at: 0)
+        var tick = 0.0
         for (time, destination) in [(0.06, media), (0.11, clipboard), (0.17, idle), (0.24, media)] {
-            let old = motion.sample(at: time)
+            while tick + 1.0 / 120 < time {
+                tick += 1.0 / 120
+                _ = motion.advance(to: tick)
+            }
+            let old = motion.advance(to: time)
+            tick = time
             motion = NotchFrameMotion(from: old.frame, to: destination, at: time, replacing: motion)
             let new = motion.sample(at: time)
             XCTAssertEqual(new.frame.width, old.frame.width, accuracy: 0.00001)
             XCTAssertEqual(new.frame.height, old.frame.height, accuracy: 0.00001)
-            XCTAssertEqual(new.velocity.width, old.velocity.width, accuracy: 0.00001)
-            XCTAssertEqual(new.velocity.height, old.velocity.height, accuracy: 0.00001)
+            func expectedVelocity(_ velocity: CGFloat, distance: CGFloat) -> CGFloat {
+                guard distance * velocity > 0 else { return 0 }
+                return abs(velocity) < abs(distance) * motion.kind.frequency ? velocity : distance * motion.kind.frequency
+            }
+            XCTAssertEqual(new.velocity.width, expectedVelocity(old.velocity.width, distance: destination.width - old.frame.width),
+                           accuracy: 0.00001)
+            XCTAssertEqual(new.velocity.height, expectedVelocity(old.velocity.height, distance: destination.height - old.frame.height),
+                           accuracy: 0.00001)
             XCTAssertEqual(new.frame.midX, center, accuracy: 0.00001)
             XCTAssertEqual(new.frame.maxY, anchor, accuracy: 0.00001)
         }
@@ -210,13 +222,24 @@ final class NotchTests: XCTestCase {
         let state = DynamicNotchState(defaults: defaults, media: media)
         let first = URL(string: "https://example.com/first")!
         let second = URL(string: "https://example.com/second")!
-        let providers = [first, second, first].map { NSItemProvider(object: $0 as NSURL) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let audio = folder.appendingPathComponent("audio.m4a")
+        try Data("Drop Box file fixture".utf8).write(to: audio)
+        let canonicalAudio = audio.resolvingSymlinksInPath()
+        let providers = [first, audio, second, first, canonicalAudio].map { NSItemProvider(object: $0 as NSURL) }
         XCTAssertTrue(state.acceptFiles(providers))
         let timeout = Date.now.addingTimeInterval(3)
         while state.shelfReceipt == nil && Date.now < timeout {
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertEqual(state.files.map(\.url), [first, second])
-        XCTAssertEqual(state.shelfReceipt, "Added 2 items")
+        XCTAssertEqual(state.files.map { $0.url.resolvingSymlinksInPath() }, [first, canonicalAudio, second])
+        XCTAssertEqual(state.shelfReceipt, "Added 3 items")
+        let restored = DynamicNotchState(defaults: defaults, media: media)
+        let reference = try XCTUnwrap(restored.files.first(where: { $0.url.resolvingSymlinksInPath() == canonicalAudio }))
+        restored.removeFile(reference)
+        XCTAssertEqual(restored.files.map(\.url), [first, second])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: audio.path))
     }
 }

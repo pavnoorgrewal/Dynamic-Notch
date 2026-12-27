@@ -8,12 +8,18 @@ import SwiftUI
 struct OutputDevice: Identifiable, Equatable {
     let id: AudioDeviceID
     let name: String
+    var transport: UInt32 = 0
+
     var symbol: String {
         if name.localizedCaseInsensitiveContains("AirPods") { return "airpods" }
         if name.localizedCaseInsensitiveContains("headphone") { return "headphones" }
         if name.localizedCaseInsensitiveContains("MacBook") { return "laptopcomputer" }
-        if name.localizedCaseInsensitiveContains("display") || name.localizedCaseInsensitiveContains("HDMI") { return "display" }
-        return "hifispeaker"
+        switch transport {
+        case kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeDisplayPort: return "display"
+        case kAudioDeviceTransportTypeAirPlay: return "airplay.audio"
+        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: return "speaker.wave.2"
+        default: return "hifispeaker"
+        }
     }
 }
 
@@ -36,7 +42,7 @@ struct SystemStats {
                            memoryInUse: usedMemory(), cpuTicks: CPUTicks.read(), network: NetworkTicks.read())
     }
 
-    private static func usedMemory() -> UInt64? {
+    static func usedMemory() -> UInt64? {
         var stats = vm_statistics64()
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.stride / MemoryLayout<integer_t>.stride)
         let result = withUnsafeMutablePointer(to: &stats) {
@@ -134,7 +140,7 @@ enum AudioSettings {
             AudioObjectGetPropertyData(system, &address, 0, nil, &size, $0.baseAddress!)
         }
         guard result == noErr else { return [] }
-        return devices.compactMap { id in
+        return devices.prefix(Int(size) / MemoryLayout<AudioDeviceID>.stride).compactMap { id in
             var streamAddress = property(kAudioDevicePropertyStreams, scope: kAudioDevicePropertyScopeOutput)
             var streamSize: UInt32 = 0
             guard AudioObjectGetPropertyDataSize(id, &streamAddress, 0, nil, &streamSize) == noErr,
@@ -142,7 +148,8 @@ enum AudioSettings {
                   read(id, property(kAudioDevicePropertyDeviceIsAlive), initial: UInt32(0)) == 1,
                   read(id, property(kAudioDevicePropertyDeviceCanBeDefaultDevice, scope: kAudioDevicePropertyScopeOutput),
                        initial: UInt32(0)) == 1, let name = name(of: id) else { return nil }
-            return OutputDevice(id: id, name: name)
+            let transport = read(id, property(kAudioDevicePropertyTransportType), initial: UInt32(0)) ?? 0
+            return OutputDevice(id: id, name: name, transport: transport)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
@@ -155,23 +162,21 @@ enum AudioSettings {
     }
 
     static func volume(on id: AudioDeviceID) -> Double? {
-        var address = outputVolume
-        var settable: DarwinBoolean = false
-        guard AudioObjectIsPropertySettable(id, &address, &settable) == noErr, settable.boolValue else { return nil }
-        return read(id, outputVolume, initial: Float32(0)).map(Double.init)
+        guard let address = volumeAddress(for: id),
+              let volume = read(id, address, initial: Float32(0)), volume.isFinite else { return nil }
+        return Double(min(1, max(0, volume)))
     }
 
     @discardableResult static func setVolume(_ value: Double, on id: AudioDeviceID) -> Bool {
-        write(id, outputVolume, value: Float32(min(1, max(0, value))))
+        guard value.isFinite, let address = volumeAddress(for: id) else { return false }
+        return write(id, address, value: Float32(min(1, max(0, value))))
     }
 
     private static let outputMute = property(kAudioDevicePropertyMute, scope: kAudioDevicePropertyScopeOutput)
 
     static func muted(on id: AudioDeviceID) -> Bool? {
-        var address = outputMute
-        var settable: DarwinBoolean = false
-        guard AudioObjectIsPropertySettable(id, &address, &settable) == noErr, settable.boolValue else { return nil }
-        return read(id, address, initial: UInt32(0)).map { $0 != 0 }
+        guard isSettable(outputMute, on: id) else { return nil }
+        return read(id, outputMute, initial: UInt32(0)).map { $0 != 0 }
     }
 
     static func setMuted(_ muted: Bool, on id: AudioDeviceID) -> Bool {
@@ -185,7 +190,10 @@ enum AudioSettings {
             let queue = DispatchQueue.main
             var properties = [(system, property(kAudioHardwarePropertyDevices)),
                               (system, property(kAudioHardwarePropertyDefaultOutputDevice))]
-            if selected != 0 { properties += [(selected, outputVolume), (selected, outputMute)] }
+            if selected != 0 {
+                properties += [(selected, outputVolume), (selected, mainVolume), (selected, outputMute),
+                               (selected, property(kAudioDevicePropertyDeviceIsAlive))]
+            }
             let observed = properties.filter { id, address in
                 var address = address
                 return AudioObjectAddPropertyListenerBlock(id, &address, queue, listener) == noErr
@@ -201,6 +209,21 @@ enum AudioSettings {
 
     private static var outputVolume: AudioObjectPropertyAddress {
         property(kAudioHardwareServiceDeviceProperty_VirtualMainVolume, scope: kAudioDevicePropertyScopeOutput)
+    }
+
+    private static var mainVolume: AudioObjectPropertyAddress {
+        property(kAudioDevicePropertyVolumeScalar, scope: kAudioDevicePropertyScopeOutput)
+    }
+
+    private static func volumeAddress(for device: AudioDeviceID) -> AudioObjectPropertyAddress? {
+        [outputVolume, mainVolume].first { isSettable($0, on: device) }
+    }
+
+    private static func isSettable(_ property: AudioObjectPropertyAddress, on device: AudioDeviceID) -> Bool {
+        guard device != 0 else { return false }
+        var address = property
+        var settable: DarwinBoolean = false
+        return AudioObjectIsPropertySettable(device, &address, &settable) == noErr && settable.boolValue
     }
 
     private static func name(of id: AudioDeviceID) -> String? {
@@ -238,28 +261,31 @@ enum AudioSettings {
 }
 
 struct SystemView: View {
+    let showsCamera: Bool
+    let showsWeather: Bool
     let open: (NotchDetail) -> Void
-    @State private var stats = SystemStats.read()
+    @State private var stats: SystemStats?
     @State private var cpu: Int?
     @State private var network: (received: Int64, sent: Int64)?
+    @Environment(\.notchMotionReduced) private var reduceMotion
 
     var body: some View {
         HStack(alignment: .top, spacing: NotchDesign.widgetSpacing) {
             VStack(alignment: .leading, spacing: 10) {
-                if let battery = stats.battery {
+                if let battery = stats?.battery {
                     measure("Battery", symbol: battery.charging ? "bolt.fill" : "battery.75percent",
-                            percent: battery.percent, color: battery.percent <= 20 ? Color(nsColor: .systemOrange) : Color(nsColor: .systemGreen))
+                            percent: battery.percent, color: battery.percent <= 20 && !battery.externalPower ? NotchDesign.timer : NotchDesign.system)
                 }
                 if let cpu {
                     measure("CPU load", symbol: "cpu", percent: cpu,
-                            color: Color(nsColor: cpu > 85 ? .systemRed : .systemBlue))
+                            color: cpu > 85 ? NotchDesign.calendar : accent)
                 } else {
                     metric("CPU load", value: "—", icon: "cpu")
                 }
-                if let free = stats.freeStorage {
+                if let free = stats?.freeStorage {
                     metric("Free storage", value: bytes(free), icon: "internaldrive")
                 }
-                if let used = stats.memoryInUse {
+                if let used = stats?.memoryInUse {
                     metric("Memory in use", value: bytes(Int64(used)), icon: "memorychip")
                 }
                 if let network {
@@ -272,17 +298,18 @@ struct SystemView: View {
 
             VStack(spacing: 7) {
                 shortcut("Sound Output", symbol: "speaker.wave.2", detail: .systemSound)
-                shortcut("Weather", symbol: "cloud.sun", detail: .systemWeather)
+                if showsWeather { shortcut("Weather", symbol: "cloud.sun", detail: .systemWeather) }
                 shortcut("Apps", symbol: "square.grid.2x2", detail: .systemApps)
-                shortcut("Camera", symbol: "camera", detail: .systemCamera)
+                if showsCamera { shortcut("Camera", symbol: "camera", detail: .systemCamera) }
             }
             .frame(width: 130)
         }
         .task {
             while !Task.isCancelled {
-                let next = SystemStats.read()
-                if let previous = stats.cpuTicks { cpu = next.cpuTicks?.usage(since: previous) }
-                if let previous = stats.network { network = next.network?.speed(since: previous) }
+                let next = await Task.detached(priority: .utility) { SystemStats.read() }.value
+                guard !Task.isCancelled else { return }
+                if let previous = stats?.cpuTicks { cpu = next.cpuTicks?.usage(since: previous) }
+                if let previous = stats?.network { network = next.network?.speed(since: previous) }
                 stats = next
                 do { try await Task.sleep(for: .seconds(2)) }
                 catch { return }
@@ -302,6 +329,7 @@ struct SystemView: View {
                     }
             }
             .frame(height: 4)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: percent)
             .accessibilityLabel(name)
             .accessibilityValue("\(percent) percent")
         }

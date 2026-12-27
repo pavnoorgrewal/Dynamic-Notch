@@ -154,6 +154,52 @@ final class UpgradeTests: XCTestCase {
         XCTAssertEqual(store.clips.map(\.text), ["Favorite", "Manual"])
     }
 
+    @MainActor
+    func testClipboardOptInSkipsConcealedDataAndKeepsNotesAndTasks() async throws {
+        let suite = "Notch.workspace.review." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let store = WorkspaceStore(defaults: defaults, pasteboard: board)
+        store.setEnabled(true)
+        XCTAssertFalse(store.isCapturing)
+        store.capture = true
+        XCTAssertTrue(store.isCapturing)
+        let clip = NSPasteboardItem()
+        let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+        clip.setString("Hidden fixture", forType: .string)
+        clip.setData(Data(), forType: concealed)
+        board.clearContents()
+        board.writeObjects([clip])
+        try await Task.sleep(for: .milliseconds(950))
+        XCTAssertTrue(store.clips.isEmpty)
+
+        board.clearContents()
+        board.setString("Ordinary fixture", forType: .string)
+        for _ in 0..<45 where store.clips.isEmpty { try await Task.sleep(for: .milliseconds(30)) }
+        let saved = try XCTUnwrap(store.clips.first)
+        XCTAssertEqual(saved.text, "Ordinary fixture")
+        store.copy(saved)
+        XCTAssertEqual(board.string(forType: .string), "Ordinary fixture")
+        store.paused = true
+        XCTAssertFalse(store.isCapturing)
+        store.setEnabled(false)
+        store.paused = false
+        XCTAssertFalse(store.isCapturing)
+
+        store.note = "Scratchpad contents"
+        store.notes = [LocalNote(body: "Pinned note\nDetails", pinned: true)]
+        store.addTask("Review saved work")
+        store.tasks[0].done = true
+        let restored = WorkspaceStore(defaults: defaults, pasteboard: board)
+        XCTAssertEqual(restored.note, "Scratchpad contents")
+        XCTAssertEqual(restored.notes.first?.title, "Pinned note")
+        XCTAssertEqual(restored.notes.first?.pinned, true)
+        XCTAssertEqual(restored.tasks.first?.done, true)
+        XCTAssertEqual(restored.clips.map(\.text), ["Ordinary fixture"])
+    }
+
     func testShelfOnlyAcceptsFileAndWebURLs() {
         XCTAssertTrue(DynamicNotchState.isShelfURL(URL(fileURLWithPath: "/tmp/document")))
         XCTAssertTrue(DynamicNotchState.isShelfURL(URL(fileURLWithPath: "/tmp/recording.m4a")))
