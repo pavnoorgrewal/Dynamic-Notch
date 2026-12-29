@@ -81,7 +81,7 @@ struct NotchTransportButton: View {
     }
 
     var body: some View {
-        let size: CGFloat = expanded ? (primary ? 48 : 40) : (primary ? 31 : 28)
+        let size: CGFloat = expanded ? (primary ? 39 : 36) : (primary ? 31 : 28)
         Button(action: action) {
             Group {
                 if primary {
@@ -188,19 +188,18 @@ struct HomeNowPlaying: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 1) {
                                 ScrollingTrackTitle(title: track.title)
-                                if !track.artist.isEmpty {
-                                    ScrollingTrackTitle(title: track.artist, size: 11, weight: .regular, height: 15)
+                                if media.isReconnecting || !track.artist.isEmpty {
+                                    ScrollingTrackTitle(title: media.isReconnecting ? "Reconnecting…" : track.artist,
+                                                        size: 11, weight: .regular, height: 15)
                                         .foregroundStyle(muted)
                                 }
                             }
-                            .id(MediaLabels(track))
-                            .transition(.opacity)
                             .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .modifier(MediaLabelTransition(labels: MediaLabels(track)))
                         .accessibilityLabel([track.title, track.artist].filter { !$0.isEmpty }.joined(separator: ", "))
+                        .accessibilityValue(media.isReconnecting ? "Reconnecting" : "")
                         .accessibilityHint("Opens Now Playing in Dynamic Notch")
                         .help("Open Now Playing")
                         if showsIndicator { PlaybackMark(playing: track.playing, color: tint) }
@@ -229,7 +228,7 @@ struct HomeNowPlaying: View {
             }
         }
         .contextMenu {
-            if let options = media.musicOptions {
+            if media.live, let options = media.musicOptions {
                 Toggle("Shuffle", isOn: Binding(get: { options.shuffle }, set: media.setMusicShuffle))
                 Picker("Repeat", selection: Binding(get: { options.repeatMode }, set: media.setMusicRepeat)) {
                     ForEach(MusicRepeat.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -276,38 +275,32 @@ struct MediaLabels: Hashable {
     }
 }
 
-struct MediaLabelTransition: ViewModifier {
-    let labels: MediaLabels
-    @Environment(\.notchMotionReduced) private var reduceMotion
-
-    func body(content: Content) -> some View {
-        content.animation(reduceMotion ? nil : NotchMotion.artwork, value: labels)
-    }
-}
-
 struct PlaybackTransport: View {
     @ObservedObject var media: MediaStore
     var expanded = false
 
     var body: some View {
-        if media.supports(.previous) {
+        if media.commands.contains(.previous) {
             NotchTransportButton("Previous track", symbol: "backward.fill", expanded: expanded) {
                 media.send(.previous)
             }
+            .disabled(!media.live)
             .frame(maxWidth: expanded ? .infinity : nil)
         }
-        if media.supports(.toggle) {
+        if media.commands.contains(.toggle) {
             let playing = media.track?.playing == true
             NotchTransportButton(playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill",
                                  primary: true, expanded: expanded) {
                 media.send(.toggle)
             }
+            .disabled(!media.live)
             .frame(maxWidth: expanded ? .infinity : nil)
         }
-        if media.supports(.next) {
+        if media.commands.contains(.next) {
             NotchTransportButton("Next track", symbol: "forward.fill", expanded: expanded) {
                 media.send(.next)
             }
+            .disabled(!media.live)
             .frame(maxWidth: expanded ? .infinity : nil)
         }
     }
@@ -320,28 +313,22 @@ struct PlaybackPositionView: View {
     var expanded = false
     @State private var seekDraft: Double?
     @Environment(\.notchIsClosing) private var isClosing
+    @Environment(\.notchMotionReduced) private var reduceMotion
 
     var body: some View {
         Group {
             if track.duration > 0 {
                 let revision = media.playbackRevision
                 TimelineView(.animation(minimumInterval: 0.08, paused: !track.playing || isClosing)) { _ in
-                    let position = min(track.duration, max(0, seekDraft ?? media.elapsedPosition()))
-                    if expanded {
-                        VStack(spacing: 0) {
-                            bar(position: position, revision: revision)
-                            HStack {
-                                Text(time(position))
-                                Spacer()
-                                Text("−" + time(ceil(track.duration - position)))
-                            }
-                        }
-                    } else {
-                        HStack(spacing: 5) {
-                            Text(time(position))
-                            bar(position: position, revision: revision)
-                            Text("−" + time(ceil(track.duration - position)))
-                        }
+                    let elapsed = media.playbackRevision == revision ? media.elapsedPosition() : track.elapsed
+                    let position = min(track.duration, max(0, seekDraft ?? elapsed))
+                    HStack(spacing: expanded ? 8 : 5) {
+                        if expanded { timestamp(time(position)) }
+                        else { Text(time(position)) }
+                        bar(position: position, revision: revision)
+                        let remaining = "−" + time(ceil(track.duration - position))
+                        if expanded { timestamp(remaining) }
+                        else { Text(remaining) }
                     }
                 }
             }
@@ -349,7 +336,7 @@ struct PlaybackPositionView: View {
         .font(.system(size: expanded ? 11 : 9, weight: .medium))
         .monospacedDigit()
         .foregroundStyle(muted)
-        .frame(height: expanded ? 32 : 18)
+        .frame(height: expanded ? 22 : 18)
         .onChange(of: media.playbackRevision) { _, _ in seekDraft = nil }
     }
 
@@ -375,6 +362,12 @@ struct PlaybackPositionView: View {
             .frame(height: 18)
             .accessibilityHidden(true)
         }
+    }
+
+    private func timestamp(_ label: String) -> some View {
+        Text(label)
+            .contentTransition(reduceMotion ? .identity : .numericText())
+            .animation(reduceMotion || seekDraft != nil ? nil : .easeOut(duration: 0.16), value: label)
     }
 
     private func time(_ seconds: Double) -> String {
@@ -441,6 +434,8 @@ struct ScrollingTrackTitle: View {
         .frame(height: height)
         .font(Font(font))
         .accessibilityHidden(true)
+        .contentTransition(reduceMotion ? .identity : .opacity)
+        .animation(reduceMotion ? nil : NotchMotion.artwork, value: title)
         .onChange(of: title, initial: true) { _, _ in start = .now }
     }
 }

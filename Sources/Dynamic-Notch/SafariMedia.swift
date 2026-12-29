@@ -120,8 +120,7 @@ enum SafariMedia {
     """
 
     static func automationPreflight(ask: Bool) -> Int32 {
-        let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.Safari")
-        return AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, ask)
+        MediaStore.automationPreflight(.safari, ask: ask)
     }
 
     static func probe(preferred: UUID? = nil, requestConsent: Bool = false) -> Result {

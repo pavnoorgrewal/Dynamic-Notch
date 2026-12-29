@@ -188,7 +188,7 @@ struct DynamicNotchRoot: View {
                     ], startPoint: .top, endPoint: .bottom)
                     let cover = state.detail == .nowPlaying && playerArtwork &&
                         state.advanced.options.artworkTint ? media.artworkPresentation : nil
-                    NowPlayingBackdrop(artwork: cover, cameraBand: cameraBand, reveal: reveal * 0.90)
+                    NowPlayingBackdrop(artwork: cover, cameraBand: cameraBand, reveal: reveal * 0.54)
                 }
             }
         }

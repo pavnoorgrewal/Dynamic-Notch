@@ -4,7 +4,7 @@ import XCTest
 
 final class MediaArtworkTests: XCTestCase {
     @MainActor
-    func testCoverStaysVisibleUntilReplacementAndLateArtworkIsIgnored() async throws {
+    func testCoverClearsOnTrackChangeAndLateArtworkIsIgnored() async throws {
         let suite = "DynamicNotch.Artwork." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -40,7 +40,7 @@ final class MediaArtworkTests: XCTestCase {
         media.refresh()
         await waitUntil { lock.withLock { requests.contains("slow") } }
         XCTAssertEqual(media.track?.id, "slow")
-        XCTAssertTrue(media.artwork === first)
+        XCTAssertNil(media.artwork)
 
         lock.withLock { selection = "replacement" }
         media.refresh()
@@ -55,7 +55,7 @@ final class MediaArtworkTests: XCTestCase {
 
         lock.withLock { selection = "missing" }
         media.refresh()
-        await waitUntil { media.artwork == nil }
+        await waitUntil { media.track?.id == "missing" && media.artwork == nil }
         XCTAssertNil(media.artwork)
         XCTAssertNil(media.artworkPresentation)
     }

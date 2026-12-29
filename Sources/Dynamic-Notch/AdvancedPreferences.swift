@@ -62,6 +62,26 @@ struct NotchConfiguration: Codable, Equatable {
     var displays: [String: DisplayProfile] = [:]
     private var customization: NotchExperience?
 
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        version = try fields.decodeIfPresent(Int.self, forKey: .version) ?? version
+        enabled = try fields.decodeIfPresent(Bool.self, forKey: .enabled) ?? enabled
+        menuBarIcon = try fields.decodeIfPresent(Bool.self, forKey: .menuBarIcon) ?? menuBarIcon
+        openOnClick = try fields.decodeIfPresent(Bool.self, forKey: .openOnClick) ?? openOnClick
+        shortcut = try fields.decodeIfPresent(DashboardShortcut.self, forKey: .shortcut) ?? shortcut
+        polling = try fields.decodeIfPresent(NotchPolling.self, forKey: .polling) ?? polling
+        motion = try fields.decodeIfPresent(Double.self, forKey: .motion) ?? motion
+        artworkTint = try fields.decodeIfPresent(Bool.self, forKey: .artworkTint) ?? artworkTint
+        activityDuration = try fields.decodeIfPresent(Double.self, forKey: .activityDuration) ?? activityDuration
+        showMeetings = try fields.decodeIfPresent(Bool.self, forKey: .showMeetings) ?? showMeetings
+        radius = try fields.decodeIfPresent(Double.self, forKey: .radius) ?? radius
+        defaultDisplay = try fields.decodeIfPresent(DisplayProfile.self, forKey: .defaultDisplay) ?? defaultDisplay
+        displays = try fields.decodeIfPresent([String: DisplayProfile].self, forKey: .displays) ?? displays
+        customization = try fields.decodeIfPresent(NotchExperience.self, forKey: .customization)
+    }
+
     var experience: NotchExperience {
         get { customization ?? NotchExperience() }
         set { customization = newValue }
@@ -95,7 +115,7 @@ final class AdvancedPreferences: ObservableObject {
     }
     @Published var shortcutError: String?
     private let defaults: UserDefaults
-    private static let key = "Notch.advanced.v1"
+    private static let key = NotchSettingsMigration.advancedKey
 
     init(defaults: UserDefaults) {
         self.defaults = defaults

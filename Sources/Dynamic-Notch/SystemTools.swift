@@ -14,6 +14,7 @@ struct OutputDevice: Identifiable, Equatable {
         if name.localizedCaseInsensitiveContains("AirPods") { return "airpods" }
         if name.localizedCaseInsensitiveContains("headphone") { return "headphones" }
         if name.localizedCaseInsensitiveContains("MacBook") { return "laptopcomputer" }
+        if name.localizedCaseInsensitiveContains("iPhone") { return "iphone" }
         switch transport {
         case kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeDisplayPort: return "display"
         case kAudioDeviceTransportTypeAirPlay: return "airplay.audio"

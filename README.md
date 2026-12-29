@@ -72,6 +72,12 @@ open "dist/Dynamic Notch.app"
 
 The build also produces `dist/Dynamic-Notch-macOS.zip`. Run `Scripts/build.sh` without `--universal` for a build for the current architecture. On launch, look for the menu-bar icon or click the notch to open Home. Use the gear or `⌘,` to open Settings.
 
+## Updating an existing installation
+
+Quit Dynamic Notch and replace the application bundle at the same location. User preferences and saved widget data live outside the application bundle in the `local.cove.notch` domain. Launch at login and privacy access are managed by macOS.
+
+Developer ID builds should continue using the same bundle identifier, Developer Team and distribution signing configuration. An ad hoc build has a code requirement specific to that build, so macOS may require authorization again even when saved settings carry across. Switching from an ad hoc build to Developer ID can also require new consent. [Apple’s code-signing requirements](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)
+
 ## Privacy and permissions
 
 Clipboard history, notes, and Drop Box references are stored locally. Clipboard capture skips recognized concealed items and can exclude selected apps. The Chrome, Edge, and Firefox bridge passes playback reports through a user-owned local socket. Browser sessions are excluded from Recent Tracks.

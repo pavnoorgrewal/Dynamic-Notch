@@ -11,9 +11,6 @@ final class NotchAlerts: NSObject, UNUserNotificationCenterDelegate {
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
-        if defaults.object(forKey: "Notch.focusNotifications") == nil {
-            defaults.set(defaults.bool(forKey: "Notch.alerts"), forKey: "Notch.focusNotifications")
-        }
     }
 
     func configure() {

@@ -92,8 +92,7 @@ struct SettingsPermissions: View {
 
     private nonisolated static func automationStatus(_ source: MediaSource) -> String {
         guard source.running else { return "App not running" }
-        let address = NSAppleEventDescriptor(bundleIdentifier: source.bundleID)
-        let result = AEDeterminePermissionToAutomateTarget(address.aeDesc, typeWildCard, typeWildCard, false)
+        let result = MediaStore.automationPreflight(source, ask: false)
         switch result {
         case noErr: return "Allowed"
         case OSStatus(errAEEventNotPermitted): return "Denied"

@@ -227,7 +227,7 @@ final class DynamicNotchState: ObservableObject {
         return visible
     }
 
-    var hasMediaSession: Bool { media.live && media.track != nil }
+    var hasMediaSession: Bool { media.track != nil }
 
     var homePresentationLayout: HomeLayout {
         var visible = homeLayout
@@ -401,6 +401,7 @@ final class DynamicNotchState: ObservableObject {
 
     @MainActor init(defaults: UserDefaults = .standard, media: MediaStore? = nil, agenda: AgendaStore? = nil,
                     camera: MirrorSession? = nil, weather: WeatherStore? = nil, reminders: RemindersStore? = nil) {
+        NotchSettingsMigration.run(in: defaults)
         self.defaults = defaults
         self.agenda = agenda ?? AgendaStore(defaults: defaults)
         awake = StayAwake()
@@ -411,12 +412,6 @@ final class DynamicNotchState: ObservableObject {
         let legacy = DashboardLayout.load(defaults.data(forKey: "Notch.dashboard.v2"))
         dashboard = legacy
         homeLayouts = HomeLayouts.load(defaults.data(forKey: HomeLayouts.storageKey), legacy: legacy)
-        if advanced.options.experience.hiddenWidgets.contains(.month) {
-            let hideCalendar = advanced.options.experience.hiddenWidgets.contains(.agenda)
-            advanced.options.experience.hiddenWidgets.remove(.month)
-            if !hideCalendar { advanced.options.experience.hiddenWidgets.remove(.agenda) }
-        }
-        advanced.options.experience.hiddenWidgets.subtract(DashboardWidget.removedWidgets)
         workspace = WorkspaceStore(defaults: defaults)
         timerBoard = TimerBoardStore(defaults: defaults)
         workspaceEnabled = defaults.bool(forKey: "Notch.workspaceEnabled")
@@ -443,7 +438,6 @@ final class DynamicNotchState: ObservableObject {
         } else {
             storeFocus(FocusSession(mode: restored.mode, minutes: restored.duration / 60))
         }
-        save(homeLayouts, HomeLayouts.storageKey)
         workspace.setEnabled(widgetIsEnabled(.clipboard) && advanced.options.enabled)
         namedTimerObserver = timerBoard.$timers
             .map { $0.compactMap(\.deadline).min() }

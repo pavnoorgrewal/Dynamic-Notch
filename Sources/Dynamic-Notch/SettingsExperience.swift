@@ -73,6 +73,28 @@ struct NotchExperience: Codable, Equatable {
     var sessionPolicy = MediaSessionPolicy.keepPaused
     var hideInactiveHomeMedia: Bool?
 
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        appearance = try fields.decodeIfPresent(SettingsAppearance.self, forKey: .appearance) ?? appearance
+        glass = try fields.decodeIfPresent(Bool.self, forKey: .glass) ?? glass
+        transparency = try fields.decodeIfPresent(Double.self, forKey: .transparency) ?? transparency
+        accent = try fields.decodeIfPresent(NotchAccent.self, forKey: .accent) ?? accent
+        compactWidth = try fields.decodeIfPresent(Double.self, forKey: .compactWidth) ?? compactWidth
+        compactHeight = try fields.decodeIfPresent(Double.self, forKey: .compactHeight) ?? compactHeight
+        startup = try fields.decodeIfPresent(NotchStartup.self, forKey: .startup) ?? startup
+        defaultPage = try fields.decodeIfPresent(NotchStartPage.self, forKey: .defaultPage) ?? defaultPage
+        automaticHomeWidth = try fields.decodeIfPresent(Bool.self, forKey: .automaticHomeWidth) ?? automaticHomeWidth
+        libraryLabels = try fields.decodeIfPresent(Bool.self, forKey: .libraryLabels) ?? libraryLabels
+        hiddenWidgets = try fields.decodeIfPresent(Set<DashboardWidget>.self, forKey: .hiddenWidgets) ?? hiddenWidgets
+        navigationGestures = try fields.decodeIfPresent(Bool.self, forKey: .navigationGestures) ?? navigationGestures
+        reduceMotion = try fields.decodeIfPresent(Bool.self, forKey: .reduceMotion) ?? reduceMotion
+        shelfOpensOnDrag = try fields.decodeIfPresent(Bool.self, forKey: .shelfOpensOnDrag) ?? shelfOpensOnDrag
+        sessionPolicy = try fields.decodeIfPresent(MediaSessionPolicy.self, forKey: .sessionPolicy) ?? sessionPolicy
+        hideInactiveHomeMedia = try fields.decodeIfPresent(Bool.self, forKey: .hideInactiveHomeMedia)
+    }
+
     var isValid: Bool {
         (0...1).contains(transparency) && (0.85...1.30).contains(compactWidth) &&
         (0.90...1.30).contains(compactHeight)

@@ -42,9 +42,9 @@ final class UpgradeTests: XCTestCase {
         media.refresh()
         try await waitFor { media.track?.title == "Music fixture" && media.source == .music }
         XCTAssertEqual(media.navigationSource, .music)
-        XCTAssertNil(defaults.object(forKey: "Media.localQueue"))
-        XCTAssertNil(defaults.object(forKey: "Media.timedLyrics"))
-        XCTAssertNil(defaults.string(forKey: "Media.source"))
+        XCTAssertEqual(defaults.data(forKey: "Media.localQueue"), Data([0]))
+        XCTAssertEqual(defaults.data(forKey: "Media.timedLyrics"), Data([0]))
+        XCTAssertEqual(defaults.string(forKey: "Media.source"), "Spotify")
         fixture.set(music: "paused", spotify: "paused")
         media.refresh()
         try await waitFor { media.track?.playing == false }

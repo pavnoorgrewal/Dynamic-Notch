@@ -75,7 +75,7 @@ struct NotchDetailView: View {
                 state.activateCamera(for: detail)
             }
         case .soundOutput, .nowPlayingSound, .systemSound:
-            SoundOutputView(track: media.track, artwork: media.artwork)
+            SoundOutputView(media: media)
         case .recentTracks, .nowPlayingHistory:
             RecentTracksView(media: media)
         case .timer:

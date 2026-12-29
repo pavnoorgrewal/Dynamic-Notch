@@ -83,9 +83,9 @@ enum NotchDetail: Hashable {
     var size: CGSize {
         switch self {
         case .calendar, .newEvent, .event: CGSize(width: 468, height: 242)
-        case .nowPlaying: CGSize(width: 360, height: 510)
-        case .soundOutput, .recentTracks, .nowPlayingSound, .nowPlayingHistory, .timer, .awake:
-            CGSize(width: 376, height: 230)
+        case .nowPlaying: CGSize(width: 424, height: 209)
+        case .soundOutput, .nowPlayingSound: CGSize(width: 424, height: 245)
+        case .recentTracks, .nowPlayingHistory, .timer, .awake: CGSize(width: 376, height: 230)
         case .notes, .reminders, .workspace: CGSize(width: 488, height: 270)
         case .weather, .camera, .clipboard, .system, .systemWeather, .systemCamera, .systemSound, .systemApps: CGSize(width: 532, height: 302)
         }

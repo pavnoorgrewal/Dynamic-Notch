@@ -16,122 +16,121 @@ struct NowPlayingDetail: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            if geometry.size.height < 270, let track = media.track {
-                ScrollView {
-                    layout(artworkSize: min(175, max(1, geometry.size.width - 16)), track: track)
-                }
+        ViewThatFits(in: .vertical) {
+            layout
+                .fixedSize(horizontal: false, vertical: true)
+            ScrollView { layout }
                 .scrollBounceBehavior(.basedOnSize)
-            } else {
-                let size = max(1, min(300, geometry.size.width - 16, geometry.size.height - 181))
-                layout(artworkSize: size, track: media.track)
-            }
         }
     }
 
-    private func layout(artworkSize: CGFloat, track: MediaTrack?) -> some View {
-        VStack(spacing: 7) {
+    private var layout: some View {
+        VStack(spacing: 6) {
             HStack(spacing: 7) {
-                IconAction("Back to Home", icon: "chevron.left", diameter: 24, action: back)
+                IconAction("Back to Home", icon: "chevron.left", diameter: 23, action: back)
                 Text("Now Playing").font(NotchDesign.caption).foregroundStyle(muted)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                if track == nil { moreOptions }
+                if media.isReconnecting {
+                    Label("Reconnecting…", systemImage: "arrow.clockwise")
+                        .font(NotchDesign.supporting)
+                        .foregroundStyle(muted)
+                }
+                if media.track == nil { moreOptions }
             }
-            .frame(height: 26)
+            .frame(height: 23)
 
-            if let track {
-                VStack(spacing: 8) {
+            if let track = media.track {
+                HStack(spacing: 11) {
                     if showsArtwork {
-                        MediaSourceArtwork(media: media, size: artworkSize, radius: 16, playing: track.playing)
-                            .shadow(color: .black.opacity(0.29), radius: 11, y: 6)
-                    } else {
-                        Rectangle().fill(.clear)
-                            .frame(width: artworkSize, height: artworkSize)
-                            .overlay {
-                                Image(systemName: "waveform")
-                                    .font(.system(size: min(artworkSize * 0.28, 54), weight: .medium))
-                                    .foregroundStyle(muted)
-                            }
-                            .accessibilityHidden(true)
+                        MediaSourceArtwork(media: media, size: 57, radius: 11, playing: track.playing)
                     }
                     metadata(track)
-                    PlaybackPositionView(media: media, track: track, tint: tint, expanded: true)
-                    transport
+                    if showsIndicator { PlaybackMark(playing: track.playing, color: tint) }
+                    if let options = media.musicOptions { favorite(options) }
+                    moreOptions
                 }
-                .padding(.horizontal, 5)
-                .frame(maxWidth: .infinity)
+                .frame(height: 57)
+                PlaybackPositionView(media: media, track: track, tint: tint, expanded: true)
+                transport
             } else {
                 EmptyNotice(icon: "waveform", title: "Nothing playing",
                             detail: media.connectionIssue ?? "Start playback in a supported app.", tint: tint)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, minHeight: 105)
             }
         }
-        .padding(.top, 4)
+        .padding(.horizontal, 5)
+        .padding(.top, 2)
     }
 
     private func metadata(_ track: MediaTrack) -> some View {
         let labels = MediaLabels(track)
-        return HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
-                ScrollingTrackTitle(title: labels.title, size: 19, height: 23)
-                if !labels.subtitle.isEmpty {
-                    ScrollingTrackTitle(title: labels.subtitle, size: 12, weight: .regular, height: 16)
-                        .foregroundStyle(muted)
-                }
+        return VStack(alignment: .leading, spacing: 2) {
+            ScrollingTrackTitle(title: labels.title, size: 19, height: 23)
+            if !labels.subtitle.isEmpty {
+                ScrollingTrackTitle(title: labels.subtitle, size: 12, weight: .regular, height: 16)
+                    .foregroundStyle(muted)
             }
-            .id(labels)
-            .transition(reduceMotion ? .identity : .opacity)
-            .modifier(MediaLabelTransition(labels: labels))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel([labels.title, labels.subtitle].filter { !$0.isEmpty }.joined(separator: ", "))
-            if showsIndicator { PlaybackMark(playing: track.playing, color: tint) }
-            if let options = media.musicOptions {
-                let label = options.favorite ? "Remove favorite" : "Favorite track"
-                Button {
-                    media.setMusicFavorite(!options.favorite)
-                } label: {
-                    Image(systemName: options.favorite ? "star.fill" : "star")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(options.favorite ? tint : paper)
-                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-                        .frame(width: 26, height: 26)
-                        .contentShape(Circle())
-                        .notchGlass(in: Circle(), interactive: true)
-                }
-                .buttonStyle(NotchButtonStyle(radius: 13))
-                .animation(reduceMotion ? nil : NotchMotion.selection, value: options.favorite)
-                .help(label)
-                .accessibilityLabel(label)
-                .accessibilityAddTraits(options.favorite ? .isSelected : [])
-            }
-            moreOptions
         }
-        .frame(height: 40)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([labels.title, labels.subtitle].filter { !$0.isEmpty }.joined(separator: ", "))
+    }
+
+    private func favorite(_ options: MusicPlaybackOptions) -> some View {
+        let label = options.favorite ? "Remove favorite" : "Favorite track"
+        return Button {
+            media.setMusicFavorite(!options.favorite)
+        } label: {
+            Image(systemName: options.favorite ? "star.fill" : "star")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(options.favorite ? tint : muted)
+                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                .frame(width: 25, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(NotchButtonStyle(radius: 13))
+        .disabled(!media.live)
+        .animation(reduceMotion ? nil : NotchMotion.selection, value: options.favorite)
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(options.favorite ? .isSelected : [])
     }
 
     private var transport: some View {
-        HStack(spacing: 0) {
-            if let options = media.musicOptions {
-                NotchTransportButton(options.shuffle ? "Turn shuffle off" : "Turn shuffle on", symbol: "shuffle",
-                                     expanded: true, tint: options.shuffle ? tint : muted) {
-                    media.setMusicShuffle(!options.shuffle)
+        GeometryReader { bounds in
+            let side = min(87, bounds.size.width * 0.25)
+            HStack(spacing: 0) {
+                HStack {
+                    if let options = media.musicOptions {
+                        NotchTransportButton(options.shuffle ? "Turn shuffle off" : "Turn shuffle on", symbol: "shuffle",
+                                             expanded: true, tint: options.shuffle ? tint : muted) {
+                            media.setMusicShuffle(!options.shuffle)
+                        }
+                        .disabled(!media.live)
+                        .accessibilityAddTraits(options.shuffle ? .isSelected : [])
+                    }
+                    Spacer(minLength: 0)
                 }
-                .accessibilityAddTraits(options.shuffle ? .isSelected : [])
-                .frame(maxWidth: .infinity)
-            }
-            PlaybackTransport(media: media, expanded: true)
-            if let options = media.musicOptions {
-                NotchTransportButton(options.repeatMode.title, symbol: options.repeatMode == .one ? "repeat.1" : "repeat",
-                                     expanded: true, tint: options.repeatMode == .off ? muted : tint) {
-                    media.setMusicRepeat(options.repeatMode.next)
+                .frame(width: side)
+                HStack(spacing: 0) { PlaybackTransport(media: media, expanded: true) }
+                    .frame(maxWidth: .infinity)
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    if let options = media.musicOptions {
+                        NotchTransportButton(options.repeatMode.title, symbol: options.repeatMode == .one ? "repeat.1" : "repeat",
+                                             expanded: true, tint: options.repeatMode == .off ? muted : tint) {
+                            media.setMusicRepeat(options.repeatMode.next)
+                        }
+                        .disabled(!media.live)
+                        .accessibilityHint("Cycles the repeat mode")
+                    }
+                    NotchTransportButton("Sound Output", symbol: "speaker.wave.2", expanded: true) { openDetail(.nowPlayingSound) }
                 }
-                .accessibilityHint("Cycles the repeat mode")
-                .frame(maxWidth: .infinity)
+                .frame(width: side)
             }
         }
-        .frame(height: 48)
+        .frame(height: 39)
     }
 
     private var moreOptions: some View {
@@ -145,8 +144,7 @@ struct NowPlayingDetail: View {
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 13, weight: .semibold))
-                .frame(width: 27, height: 27)
-                .notchGlass(in: Circle(), interactive: true)
+                .frame(width: 24, height: 27)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)

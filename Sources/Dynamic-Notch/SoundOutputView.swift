@@ -21,27 +21,36 @@ struct OutputSnapshot: Equatable {
 }
 
 struct SoundOutputView: View {
-    var track: MediaTrack?
-    var artwork: NSImage?
+    @ObservedObject var media: MediaStore
+    @AppStorage("Notch.mediaArtwork") private var showsArtwork = true
+    @AppStorage("Notch.mediaIndicator") private var showsIndicator = true
     @State private var snapshot = OutputSnapshot()
     @State private var loaded = false
     @State private var message: String?
     @State private var requestedOutput: AudioDeviceID?
+    @State private var readGeneration = 0
     @Environment(\.accessibilityReduceTransparency) private var opaque
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 7) {
-                if let track {
-                    NotchArtwork(image: artwork, size: 32, radius: 7)
+            HStack(spacing: 9) {
+                if let track = media.track {
+                    if showsArtwork {
+                        MediaSourceArtwork(media: media, size: 42, radius: 9, playing: track.playing)
+                    }
                     VStack(alignment: .leading, spacing: 2) {
                         ScrollingTrackTitle(title: track.title)
-                        Text(track.artist).font(NotchDesign.caption).foregroundStyle(.secondary).lineLimit(1)
+                        ScrollingTrackTitle(title: media.isReconnecting ? "Reconnecting…" : MediaLabels(track).subtitle,
+                                            size: 11, weight: .regular, height: 15)
+                            .foregroundStyle(muted)
                     }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel([track.title, track.artist].filter { !$0.isEmpty }.joined(separator: ", "))
                 }
-                Spacer()
+                Spacer(minLength: 0)
+                if showsIndicator, let track = media.track {
+                    PlaybackMark(playing: track.playing, color: muted)
+                }
                 if let muted = snapshot.muted {
                     Button {
                         let id = snapshot.selected
@@ -72,7 +81,7 @@ struct SoundOutputView: View {
                     .font(.callout).foregroundStyle(.secondary)
             } else {
                 ScrollView {
-                    VStack(spacing: 5) {
+                    VStack(spacing: 6) {
                         ForEach(snapshot.devices) { device in
                             let selected = snapshot.selected == device.id
                             OutputRow(device: device, selected: selected, volume: selected ? snapshot.volume : nil,
@@ -82,23 +91,24 @@ struct SoundOutputView: View {
                     }
                 }
                 .scrollIndicators(.automatic)
-                .frame(maxHeight: min(6, CGFloat(snapshot.devices.count)) * 39 - 5)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: min(5, CGFloat(snapshot.devices.count)) * 42 - 6)
             }
             if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
         }
-        .padding(.horizontal, 2)
+        .padding(.horizontal, 5)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .task(id: snapshot.selected) {
             for await _ in AudioSettings.changes(for: snapshot.selected) {
                 guard !Task.isCancelled else { return }
-                refresh()
+                await readOutputs()
             }
         }
         .task(id: requestedOutput) {
             guard let requested = requestedOutput else { return }
             do { try await Task.sleep(for: .seconds(1.25)) } catch { return }
             guard requestedOutput == requested else { return }
-            refresh()
+            await readOutputs()
             if requestedOutput == requested {
                 requestedOutput = nil
                 message = "Couldn’t switch to this output."
@@ -107,7 +117,14 @@ struct SoundOutputView: View {
     }
 
     private func refresh() {
-        let next = OutputSnapshot.read()
+        Task { await readOutputs() }
+    }
+
+    @MainActor private func readOutputs() async {
+        readGeneration += 1
+        let generation = readGeneration
+        let next = await Task.detached(priority: .userInitiated) { OutputSnapshot.read() }.value
+        guard !Task.isCancelled, readGeneration == generation else { return }
         if snapshot != next { snapshot = next }
         if requestedOutput == next.selected {
             requestedOutput = nil
@@ -117,14 +134,18 @@ struct SoundOutputView: View {
     }
 
     private func select(_ id: AudioDeviceID) {
-        guard requestedOutput != id, snapshot.selected != id else { return }
+        guard requestedOutput == nil, snapshot.selected != id else { return }
         requestedOutput = id
         message = nil
-        if !AudioSettings.select(id) {
-            requestedOutput = nil
-            message = "Couldn’t switch to this output."
+        Task {
+            let accepted = await Task.detached(priority: .userInitiated) { AudioSettings.select(id) }.value
+            guard requestedOutput == id else { return }
+            if !accepted {
+                requestedOutput = nil
+                message = "Couldn’t switch to this output."
+            }
+            await readOutputs()
         }
-        refresh()
     }
 
     private func adjustVolume(_ value: Double, on id: AudioDeviceID) {
@@ -134,7 +155,10 @@ struct SoundOutputView: View {
         }
         if let volume = snapshot.volume, abs(volume - value) < 0.001 { return }
         let accepted = AudioSettings.setVolume(value, on: id)
-        if snapshot.selected == id { snapshot.volume = AudioSettings.volume(on: id) }
+        if snapshot.selected == id {
+            readGeneration += 1
+            snapshot.volume = AudioSettings.volume(on: id)
+        }
         message = accepted ? nil : "Couldn’t change volume on this output."
     }
 }
@@ -162,11 +186,11 @@ private struct OutputRow: View {
                         .background(alignment: .leading) {
                             Rectangle().fill(.white.opacity(0.88)).frame(width: bounds.size.width * volume)
                         }
-                        .background(.white.opacity(opaque ? 0.68 : 0.55))
+                        .background(.white.opacity(opaque ? 0.84 : 0.65))
                         .clipShape(Capsule())
                         .notchGlass(in: Capsule(), tint: .white.opacity(0.28), interactive: true)
                         .contentShape(Capsule())
-                        .gesture(DragGesture(minimumDistance: 0)
+                        .gesture(DragGesture(minimumDistance: 4)
                             .onChanged {
                                 pointerAdjusted = true
                                 adjust(min(1, max(0, $0.location.x / max(1, bounds.size.width))))
@@ -212,7 +236,7 @@ private struct OutputRow: View {
                 .accessibilityValue(selected ? "Selected" : "")
             }
         }
-        .frame(height: 34)
+        .frame(height: 36)
         .onHover { hovering = $0 }
     }
 
@@ -227,7 +251,7 @@ private struct OutputRow: View {
                     .animation(reduceMotion ? nil : NotchMotion.soundOutput, value: hovering || showsKeyboardFocus)
             }
         }
-        .font(.system(size: 13, weight: .semibold))
+        .font(.system(size: 14, weight: .semibold))
         .foregroundStyle(selected ? .black : .white)
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
