@@ -23,6 +23,9 @@ struct NotchDetailView: View {
                                   draft: Binding(get: { agenda.composerDraft ?? CalendarComposerDraft(agenda: agenda) },
                                                  set: { agenda.composerDraft = $0 }), back: back)
                 .padding(.top, 2)
+        case .nowPlaying:
+            NowPlayingDetail(media: media, artworkTint: state.advanced.options.artworkTint,
+                             baseTint: state.experience.accentColor, back: back, openDetail: state.showDetail)
         default:
             VStack(alignment: .leading, spacing: NotchDesign.widgetSpacing) {
                 HStack(spacing: NotchDesign.widgetSpacing) {
@@ -71,9 +74,9 @@ struct NotchDetailView: View {
             CameraMirror(mirror: state.camera, active: state.expanded && state.detail == detail) {
                 state.activateCamera(for: detail)
             }
-        case .soundOutput, .systemSound:
+        case .soundOutput, .nowPlayingSound, .systemSound:
             SoundOutputView(track: media.track, artwork: media.artwork)
-        case .recentTracks:
+        case .recentTracks, .nowPlayingHistory:
             RecentTracksView(media: media)
         case .timer:
             FocusTimerView(state: state, size: .wide, prominent: true)
@@ -94,7 +97,7 @@ struct NotchDetailView: View {
             RemindersPanel(store: state.reminders)
         case .workspace:
             WorkspaceView(store: state.workspace)
-        case .calendar, .newEvent:
+        case .calendar, .newEvent, .nowPlaying:
             EmptyView()
         }
     }

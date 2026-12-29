@@ -131,6 +131,33 @@ final class NavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testNowPlayingUsesHomeAndRestoresItselfAfterContextualControls() {
+        let state = makeState()
+        state.setOnHome(.media, included: true)
+        state.expanded = true
+        state.showDetail(.nowPlaying)
+        XCTAssertEqual(state.route, .detail(.nowPlaying))
+        XCTAssertEqual(state.page, .home)
+        XCTAssertEqual(NotchPage.allCases, [.home, .dropBox])
+
+        state.showDetail(.nowPlayingSound)
+        XCTAssertTrue(state.goBack())
+        XCTAssertEqual(state.route, .detail(.nowPlaying))
+        state.showDetail(.nowPlayingHistory)
+        XCTAssertTrue(state.goBack())
+        XCTAssertEqual(state.route, .detail(.nowPlaying))
+        XCTAssertTrue(state.goBack())
+        XCTAssertEqual(state.route, .home)
+
+        state.showDetail(.soundOutput)
+        XCTAssertTrue(state.goBack())
+        XCTAssertEqual(state.route, .home)
+        state.showDetail(.nowPlaying)
+        state.setWidget(.media, enabled: false)
+        XCTAssertEqual(state.route, .home)
+    }
+
+    @MainActor
     func testLegacyArchiveKeepsItsWideCalendarWithoutOverfillingTheEarlyPage() throws {
         let state = makeState()
         let early: [DashboardLayout.Tile] = [

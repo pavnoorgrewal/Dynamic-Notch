@@ -64,30 +64,34 @@ struct PlaybackScrubber: View {
 struct NotchTransportButton: View {
     let title: String
     let symbol: String
-    var primary = false
+    var primary: Bool
+    var expanded: Bool
+    var tint: Color?
     let action: () -> Void
     @Environment(\.notchMotionReduced) private var reduceMotion
 
-    init(_ title: String, symbol: String, primary: Bool = false,
+    init(_ title: String, symbol: String, primary: Bool = false, expanded: Bool = false, tint: Color? = nil,
          action: @escaping () -> Void) {
         self.title = title
         self.symbol = symbol
         self.primary = primary
+        self.expanded = expanded
+        self.tint = tint
         self.action = action
     }
 
     var body: some View {
-        let size: CGFloat = primary ? 31 : 28
+        let size: CGFloat = expanded ? (primary ? 48 : 40) : (primary ? 31 : 28)
         Button(action: action) {
             Group {
                 if primary {
                     Image(systemName: symbol)
-                        .font(.system(size: 19, weight: .semibold))
+                        .font(.system(size: expanded ? 28 : 19, weight: .semibold))
                         .foregroundStyle(.white)
                         .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 } else {
-                    paper.opacity(0.88)
-                        .mask { Image(systemName: symbol).font(.system(size: 14, weight: .semibold)) }
+                    (tint ?? paper.opacity(0.88))
+                        .mask { Image(systemName: symbol).font(.system(size: expanded ? 19 : 14, weight: .semibold)) }
                 }
             }
             .frame(width: size, height: size)
@@ -104,59 +108,31 @@ struct NotchArtwork: View {
     let image: NSImage?
     let size: CGFloat
     let radius: CGFloat
-    @State private var current: NSImage?
-    @State private var previous: NSImage?
-    @State private var blend: Double = 1
+    var playing: Bool? = nil
     @Environment(\.notchMotionReduced) private var reduceMotion
-
-    init(image: NSImage?, size: CGFloat, radius: CGFloat) {
-        self.image = image
-        self.size = size
-        self.radius = radius
-        _current = State(initialValue: image)
-    }
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [raised, Color(white: 0.10)], startPoint: .topLeading, endPoint: .bottomTrailing)
-            cover(previous)
-            cover(current).opacity(blend)
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(LinearGradient(colors: [Color(white: 0.18), Color(white: 0.09)],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+            if let image {
+                Image(nsImage: image).resizable().scaledToFill()
+                    .frame(width: size, height: size)
+                    .id(ObjectIdentifier(image))
+                    .transition(reduceMotion ? .identity : .opacity)
+            } else {
+                Image(systemName: "music.note")
+                    .font(.system(size: size * 0.26, weight: .medium)).foregroundStyle(muted)
+                    .transition(reduceMotion ? .identity : .opacity)
+            }
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .task(id: image.map(ObjectIdentifier.init)) {
-            guard image !== current else { return }
-            if image == nil && current != nil && !reduceMotion {
-                do { try await Task.sleep(for: NotchMotion.artworkGrace) }
-                catch { return }
-            }
-            guard !Task.isCancelled else { return }
-            if reduceMotion {
-                previous = nil
-                current = image
-                blend = 1
-            } else {
-                previous = current
-                blend = 0
-                current = image
-                withAnimation(NotchMotion.artwork) { blend = 1 }
-                do { try await Task.sleep(for: .milliseconds(260)) }
-                catch { return }
-                previous = nil
-            }
-        }
-    }
-
-    @ViewBuilder private func cover(_ image: NSImage?) -> some View {
-        if let image {
-            Image(nsImage: image).resizable().scaledToFill().frame(width: size, height: size)
-        } else {
-            ZStack {
-                Color(white: 0.13)
-                Image(systemName: "music.note")
-                    .font(.system(size: size * 0.43, weight: .medium)).foregroundStyle(muted)
-            }
-        }
+        .animation(reduceMotion ? nil : NotchMotion.artwork, value: image.map(ObjectIdentifier.init))
+        .scaleEffect(playing == false && !reduceMotion ? 0.87 : 1)
+        .opacity(playing == false ? 0.79 : 1)
+        .animation(reduceMotion ? nil : NotchMotion.artwork, value: playing)
     }
 }
 
@@ -176,10 +152,11 @@ struct PlaybackMark: View {
                     let phase = animates ? context.date.timeIntervalSinceReferenceDate * 6 : 0
                     let pulse = playing ? (1 + sin(phase + Double(index) * 1.12)) / 2 : 0
                     Capsule().fill(color.opacity(playing ? 0.94 : 0.45))
-                        .frame(width: 2, height: playing ? 4 + weight * (3 + pulse * 8) : 4)
+                        .frame(width: 2, height: playing ? 4 + weight * (3 + pulse * 8) : 2)
                 }
             }
             .frame(width: 18, height: 15)
+            .animation(reduceMotion ? nil : NotchMotion.artwork, value: playing)
         }
         .accessibilityLabel(playing ? "Playing" : "Paused")
     }
@@ -192,8 +169,6 @@ struct HomeNowPlaying: View {
     let openDetail: (NotchDetail) -> Void
     @AppStorage("Notch.mediaArtwork") private var showsArtwork = true
     @AppStorage("Notch.mediaIndicator") private var showsIndicator = true
-    @State private var seekDraft: Double?
-    @Environment(\.notchIsClosing) private var isClosing
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var tint: Color {
@@ -203,69 +178,38 @@ struct HomeNowPlaying: View {
     var body: some View {
         Group {
             if let track = media.track {
-                let revision = media.playbackRevision
                 VStack(alignment: .leading, spacing: 3) {
-                    Button(action: media.openPlayer) {
-                        HStack(spacing: 8) {
-                            if showsArtwork { NotchArtwork(image: media.artwork, size: 40, radius: 8) }
-                            VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        if showsArtwork {
+                            MediaSourceArtwork(media: media, size: 42, radius: 9, playing: track.playing)
+                        }
+                        Button {
+                            openDetail(.nowPlaying)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 1) {
                                 ScrollingTrackTitle(title: track.title)
                                 if !track.artist.isEmpty {
-                                    Text(track.artist).font(.system(size: 11)).foregroundStyle(muted).lineLimit(1)
+                                    ScrollingTrackTitle(title: track.artist, size: 11, weight: .regular, height: 15)
+                                        .foregroundStyle(muted)
                                 }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            if showsIndicator { PlaybackMark(playing: track.playing, color: tint) }
+                            .id(MediaLabels(track))
+                            .transition(.opacity)
+                            .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .modifier(MediaLabelTransition(labels: MediaLabels(track)))
+                        .accessibilityLabel([track.title, track.artist].filter { !$0.isEmpty }.joined(separator: ", "))
+                        .accessibilityHint("Opens Now Playing in Dynamic Notch")
+                        .help("Open Now Playing")
+                        if showsIndicator { PlaybackMark(playing: track.playing, color: tint) }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(track.title), \(track.artist). Open \(media.source.rawValue)")
-                    .help("Open in \(media.source.rawValue)")
-                    .contextMenu { playbackMenu }
 
-                    if track.duration > 0 {
-                        TimelineView(.animation(minimumInterval: 0.25, paused: !track.playing || isClosing)) { _ in
-                            let duration = track.duration
-                            let position = min(duration, max(0, seekDraft ?? media.elapsedPosition()))
-                            HStack(spacing: 5) {
-                                Text(time(position))
-                                if media.canSeek {
-                                    PlaybackScrubber(fraction: position / duration, keyboardStep: min(1, 5 / duration), color: tint) { fraction, done in
-                                        guard media.playbackRevision == revision, media.canSeek else { return }
-                                        if done { media.seek(to: duration * fraction) }
-                                        seekDraft = done ? nil : duration * fraction
-                                    }
-                                    .id(revision)
-                                    .accessibilityLabel("Playback position")
-                                    .accessibilityValue(time(position))
-                                } else {
-                                    GeometryReader { bounds in
-                                        Capsule().fill(.white.opacity(0.16))
-                                            .overlay(alignment: .leading) {
-                                                Capsule().fill(tint).frame(width: bounds.size.width * position / duration)
-                                            }
-                                    }
-                                    .frame(height: 4)
-                                }
-                                Text("−" + time(ceil(duration - position)))
-                            }
-                            .font(.system(size: 9, weight: .medium)).monospacedDigit().foregroundStyle(muted)
-                        }
-                    }
+                    PlaybackPositionView(media: media, track: track, tint: tint)
+
                     HStack(spacing: 8) {
-                        if media.supports(.previous) {
-                            NotchTransportButton("Previous track", symbol: "backward.fill") { media.send(.previous) }
-                        }
-                        if media.supports(.toggle) {
-                            NotchTransportButton(track.playing ? "Pause" : "Play",
-                                                 symbol: track.playing ? "pause.fill" : "play.fill", primary: true) {
-                                media.send(.toggle)
-                            }
-                        }
-                        if media.supports(.next) {
-                            NotchTransportButton("Next track", symbol: "forward.fill") { media.send(.next) }
-                        }
+                        PlaybackTransport(media: media)
                         NotchTransportButton("Sound Output", symbol: "speaker.wave.2") {
                             openDetail(.soundOutput)
                         }
@@ -282,23 +226,155 @@ struct HomeNowPlaying: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .contextMenu { playbackMenu }
             }
         }
-        .onChange(of: media.playbackRevision) { _, _ in seekDraft = nil }
+        .contextMenu {
+            if let options = media.musicOptions {
+                Toggle("Shuffle", isOn: Binding(get: { options.shuffle }, set: media.setMusicShuffle))
+                Picker("Repeat", selection: Binding(get: { options.repeatMode }, set: media.setMusicRepeat)) {
+                    ForEach(MusicRepeat.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                Toggle("Favorite track", isOn: Binding(get: { options.favorite }, set: media.setMusicFavorite))
+                Divider()
+            }
+            Button("Recent Tracks") { openDetail(.recentTracks) }
+        }
+    }
+}
 
+struct MediaSourceArtwork: View {
+    @ObservedObject var media: MediaStore
+    let size: CGFloat
+    let radius: CGFloat
+    let playing: Bool
+
+    var body: some View {
+        Button(action: media.openPlayer) {
+            NotchArtwork(image: media.artwork, size: size, radius: radius, playing: playing)
+                .contentShape(.rect(cornerRadius: radius))
+        }
+        .buttonStyle(.plain)
+        .disabled(media.navigationSource == nil)
+        .accessibilityLabel("Open in \(media.source.rawValue)")
+        .help("Open in \(media.source.rawValue)")
+    }
+}
+
+struct MediaLabels: Hashable {
+    let title: String
+    let artist: String
+    let album: String?
+
+    init(_ track: MediaTrack) {
+        title = track.title
+        artist = track.artist
+        album = track.album
     }
 
-    @ViewBuilder private var playbackMenu: some View {
-        if let options = media.musicOptions {
-            Toggle("Shuffle", isOn: Binding(get: { options.shuffle }, set: media.setMusicShuffle))
-            Picker("Repeat", selection: Binding(get: { options.repeatMode }, set: media.setMusicRepeat)) {
-                ForEach(MusicRepeat.allCases, id: \.self) { Text($0.title).tag($0) }
+    var subtitle: String {
+        [artist, album ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+struct MediaLabelTransition: ViewModifier {
+    let labels: MediaLabels
+    @Environment(\.notchMotionReduced) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.animation(reduceMotion ? nil : NotchMotion.artwork, value: labels)
+    }
+}
+
+struct PlaybackTransport: View {
+    @ObservedObject var media: MediaStore
+    var expanded = false
+
+    var body: some View {
+        if media.supports(.previous) {
+            NotchTransportButton("Previous track", symbol: "backward.fill", expanded: expanded) {
+                media.send(.previous)
             }
-            Toggle("Favorite track", isOn: Binding(get: { options.favorite }, set: media.setMusicFavorite))
-            Divider()
+            .frame(maxWidth: expanded ? .infinity : nil)
         }
-        Button("Recent Tracks") { openDetail(.recentTracks) }
+        if media.supports(.toggle) {
+            let playing = media.track?.playing == true
+            NotchTransportButton(playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill",
+                                 primary: true, expanded: expanded) {
+                media.send(.toggle)
+            }
+            .frame(maxWidth: expanded ? .infinity : nil)
+        }
+        if media.supports(.next) {
+            NotchTransportButton("Next track", symbol: "forward.fill", expanded: expanded) {
+                media.send(.next)
+            }
+            .frame(maxWidth: expanded ? .infinity : nil)
+        }
+    }
+}
+
+struct PlaybackPositionView: View {
+    @ObservedObject var media: MediaStore
+    let track: MediaTrack
+    let tint: Color
+    var expanded = false
+    @State private var seekDraft: Double?
+    @Environment(\.notchIsClosing) private var isClosing
+
+    var body: some View {
+        Group {
+            if track.duration > 0 {
+                let revision = media.playbackRevision
+                TimelineView(.animation(minimumInterval: 0.08, paused: !track.playing || isClosing)) { _ in
+                    let position = min(track.duration, max(0, seekDraft ?? media.elapsedPosition()))
+                    if expanded {
+                        VStack(spacing: 0) {
+                            bar(position: position, revision: revision)
+                            HStack {
+                                Text(time(position))
+                                Spacer()
+                                Text("−" + time(ceil(track.duration - position)))
+                            }
+                        }
+                    } else {
+                        HStack(spacing: 5) {
+                            Text(time(position))
+                            bar(position: position, revision: revision)
+                            Text("−" + time(ceil(track.duration - position)))
+                        }
+                    }
+                }
+            }
+        }
+        .font(.system(size: expanded ? 11 : 9, weight: .medium))
+        .monospacedDigit()
+        .foregroundStyle(muted)
+        .frame(height: expanded ? 32 : 18)
+        .onChange(of: media.playbackRevision) { _, _ in seekDraft = nil }
+    }
+
+    @ViewBuilder private func bar(position: Double, revision: Int) -> some View {
+        let fraction = position / track.duration
+        if media.canSeek {
+            PlaybackScrubber(fraction: fraction, keyboardStep: min(1, 5 / track.duration), color: tint) { fraction, done in
+                guard media.playbackRevision == revision, media.canSeek else { return }
+                if done { media.seek(to: track.duration * fraction) }
+                seekDraft = done ? nil : track.duration * fraction
+            }
+            .id(revision)
+            .accessibilityLabel("Playback position")
+            .accessibilityValue("\(time(position)) of \(time(track.duration))")
+        } else {
+            GeometryReader { bounds in
+                Capsule().fill(.white.opacity(0.18))
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(tint.opacity(0.90)).frame(width: bounds.size.width * fraction)
+                    }
+            }
+            .frame(height: 4)
+            .frame(height: 18)
+            .accessibilityHidden(true)
+        }
     }
 
     private func time(_ seconds: Double) -> String {
@@ -326,12 +402,15 @@ struct TrackTitleMarquee {
 
 struct ScrollingTrackTitle: View {
     let title: String
+    var size: CGFloat = 13
+    var weight: NSFont.Weight = .semibold
+    var height: CGFloat = 17
     @State private var start = Date.now
     @Environment(\.notchMotionReduced) private var reduceMotion
     @Environment(\.notchIsClosing) private var isClosing
 
     var body: some View {
-        let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        let font = NSFont.systemFont(ofSize: size, weight: weight)
         let width = ceil((title as NSString).size(withAttributes: [.font: font]).width)
         GeometryReader { bounds in
             let marquee = TrackTitleMarquee(titleWidth: width, viewportWidth: bounds.size.width)
@@ -359,7 +438,7 @@ struct ScrollingTrackTitle: View {
                 }
             }
         }
-        .frame(height: 17)
+        .frame(height: height)
         .font(Font(font))
         .accessibilityHidden(true)
         .onChange(of: title, initial: true) { _, _ in start = .now }

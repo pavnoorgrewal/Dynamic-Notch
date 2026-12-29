@@ -29,7 +29,7 @@ Home and Drop Box are the dock’s two destinations. The gear opens a separate n
 
 ### Now Playing and Sound Output
 
-See artwork, title, and artist with playback controls, a seek bar, and elapsed time for supported sources. Click the artwork or title to return to the app or browser tab playing it. Use the speaker button to switch among available audio outputs and adjust volume or mute where the output supports it. Two-finger swipes over the compact notch can move between tracks on supported players.
+See artwork, title, and artist with playback controls, a seek bar, and elapsed time for supported sources. Click the artwork to return to the source app or browser tab. Click the title or artist to open Now Playing inside the notch. Use the speaker button on Home or the expanded player's options menu to open Sound Output. Two-finger swipes over the compact notch can move between tracks on supported players.
 
 | Source | Setup |
 | --- | --- |

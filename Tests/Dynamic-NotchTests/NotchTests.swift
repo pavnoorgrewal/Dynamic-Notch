@@ -203,8 +203,10 @@ final class NotchTests: XCTestCase {
                                        cameraArea: camera, topInset: camera?.height ?? 0,
                                        profile: DisplayProfile(widthScale: 1.28, heightScale: 1.28,
                                                                virtualOffset: -0.8, fullscreen: true))
-            for tab in DynamicNotchTab.allCases {
-                let frame = layout.frame(for: .expanded(tab, nil))
+            let presentations = DynamicNotchTab.allCases.map { NotchPresentation.expanded($0, nil) }
+                + [.detail(.nowPlaying), .detail(.nowPlayingSound), .detail(.nowPlayingHistory)]
+            for presentation in presentations {
+                let frame = layout.frame(for: presentation)
                 XCTAssertEqual(frame.maxY, layout.anchor, accuracy: 0.00001)
                 XCTAssertEqual(frame.midX, layout.center, accuracy: 0.00001)
                 XCTAssertTrue(screen.contains(frame))

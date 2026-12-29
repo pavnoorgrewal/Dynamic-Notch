@@ -27,7 +27,7 @@ fi
 swift build "${options[@]}"
 bin="$(swift build "${options[@]}" --show-bin-path)"
 mkdir -p dist
-stage="$(mktemp -d "${TMPDIR:-/tmp}/dynamic-notch-build.XXXXXX")"
+stage="$(mktemp -d "$PWD/dist/.staging.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 bundle="$stage/Dynamic Notch.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"

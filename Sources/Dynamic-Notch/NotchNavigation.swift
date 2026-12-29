@@ -20,6 +20,7 @@ enum NotchRoute: Hashable {
 
 enum NotchDetail: Hashable {
     case calendar, newEvent, event(String)
+    case nowPlaying, nowPlayingSound, nowPlayingHistory
     case weather, camera, soundOutput, recentTracks, timer, clipboard, notes, system, awake, reminders, workspace
     case systemWeather, systemCamera, systemSound, systemApps
 
@@ -41,6 +42,7 @@ enum NotchDetail: Hashable {
     var parent: NotchRoute {
         switch self {
         case .newEvent, .event: .detail(.calendar)
+        case .nowPlayingSound, .nowPlayingHistory: .detail(.nowPlaying)
         case .systemWeather, .systemCamera, .systemSound, .systemApps: .detail(.system)
         default: .home
         }
@@ -51,7 +53,7 @@ enum NotchDetail: Hashable {
         case .calendar, .newEvent, .event: .agenda
         case .weather: .weather
         case .camera: .camera
-        case .soundOutput, .recentTracks: .media
+        case .nowPlaying, .nowPlayingSound, .nowPlayingHistory, .soundOutput, .recentTracks: .media
         case .timer: .timer
         case .clipboard: .clipboard
         case .notes: .notes
@@ -66,8 +68,9 @@ enum NotchDetail: Hashable {
         switch self {
         case .newEvent: "New Event"
         case .event: "Calendar Event"
-        case .soundOutput: "Sound Output"
-        case .recentTracks: "Recent Tracks"
+        case .nowPlaying: "Now Playing"
+        case .soundOutput, .nowPlayingSound: "Sound Output"
+        case .recentTracks, .nowPlayingHistory: "Recent Tracks"
         case .workspace: "Workspace"
         case .systemWeather: "Weather"
         case .systemCamera: "Camera"
@@ -80,7 +83,9 @@ enum NotchDetail: Hashable {
     var size: CGSize {
         switch self {
         case .calendar, .newEvent, .event: CGSize(width: 468, height: 242)
-        case .soundOutput, .recentTracks, .timer, .awake: CGSize(width: 376, height: 230)
+        case .nowPlaying: CGSize(width: 360, height: 510)
+        case .soundOutput, .recentTracks, .nowPlayingSound, .nowPlayingHistory, .timer, .awake:
+            CGSize(width: 376, height: 230)
         case .notes, .reminders, .workspace: CGSize(width: 488, height: 270)
         case .weather, .camera, .clipboard, .system, .systemWeather, .systemCamera, .systemSound, .systemApps: CGSize(width: 532, height: 302)
         }

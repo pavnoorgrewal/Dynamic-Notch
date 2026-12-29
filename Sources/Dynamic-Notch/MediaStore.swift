@@ -47,6 +47,14 @@ enum MusicRepeat: String, CaseIterable {
         case .all: "Repeat All"
         }
     }
+
+    var next: Self {
+        switch self {
+        case .off: .all
+        case .all: .one
+        case .one: .off
+        }
+    }
 }
 
 struct MusicPlaybackOptions: Equatable {
@@ -80,27 +88,11 @@ final class MediaStore: ObservableObject {
     @Published private(set) var track: MediaTrack?
     @Published private(set) var error: String?
     @Published private(set) var musicOptions: MusicPlaybackOptions?
-    @Published private(set) var artwork: NSImage? {
-        didSet { artworkAccent = artwork.flatMap(Self.sampleAccent) }
-    }
-    private(set) var artworkAccent: NSColor?
-
-    private static func sampleAccent(_ image: NSImage) -> NSColor? {
-        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-        var pixel = [UInt8](repeating: 0, count: 4)
-        guard let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                                      space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.interpolationQuality = .high
-        context.draw(cg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        let color = NSColor(srgbRed: CGFloat(pixel[0]) / 255, green: CGFloat(pixel[1]) / 255,
-                            blue: CGFloat(pixel[2]) / 255, alpha: 1)
-        guard color.saturationComponent > 0.15 else { return nil }
-        return NSColor(hue: color.hueComponent, saturation: min(0.60, color.saturationComponent + 0.16),
-                       brightness: max(0.81, color.brightnessComponent), alpha: 1)
-    }
+    @Published private(set) var artworkPresentation: MediaArtwork?
+    var artwork: NSImage? { artworkPresentation?.image }
+    var artworkAccent: NSColor? { artworkPresentation?.accent }
     @Published private(set) var history: [RecentTrack]
-    private var artworkRequest: String?
+    private var artworkRequest: (key: String, generation: UUID)?
     private var artworkDownload: URLSessionDataTask?
     private var positionSampledAt = ProcessInfo.processInfo.systemUptime
     private var pendingCommands: [(source: MediaSource, trackID: String, action: String)] = []
@@ -775,7 +767,7 @@ final class MediaStore: ObservableObject {
                 canSeek = false
                 live = false
                 track = nil
-                artwork = nil
+                artworkPresentation = nil
                 artworkRequest = nil
                 artworkDownload?.cancel()
                 musicOptions = nil
@@ -796,7 +788,6 @@ final class MediaStore: ObservableObject {
             playbackRevision &+= 1
             artworkRequest = nil
             artworkDownload?.cancel()
-            artwork = nil
         }
         if source != selected.source { source = selected.source }
         if commands != session.commands { commands = session.commands }
@@ -828,56 +819,61 @@ final class MediaStore: ObservableObject {
     }
 
     private func loadArtwork(for source: MediaSource, id: String, address: String) {
-        let request = "\(source.bundleID)/\(id)/\(address)"
-        guard artworkRequest != request else { return }
-        artworkRequest = request
+        let key = "\(source.bundleID)/\(id)/\(address)"
+        guard artworkRequest?.key != key else { return }
+        let generation = UUID()
+        artworkRequest = (key, generation)
         artworkDownload?.cancel()
         artworkDownload = nil
-        if let cached = history.first(where: { $0.source == source && $0.track.id == id })?.artwork {
-            DispatchQueue.global(qos: .utility).async { [weak self] in
-                guard let image = Self.thumbnail(from: cached) else { return }
-                DispatchQueue.main.async {
-                    guard let self, self.artworkRequest == request else { return }
-                    self.artwork = NSImage(cgImage: image, size: .zero)
-                }
-            }
-            return
-        }
+        let cached = history.first(where: { $0.source == source && $0.track.id == id })?.artwork
 
-        let apply: (CGImage?) -> Void = { [weak self] image in
-            guard let image else { return }
-            let data = source.browser ? nil :
-                NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.8])
+        // Keep the last cover during the request. History is a small fallback, so prefer the provider's full cover.
+        let apply: (CGImage?, Bool) -> Void = { [weak self] fresh, rememberArtwork in
+            let image = fresh ?? cached.flatMap(Self.thumbnail(from:))
+            let palette = image.flatMap { MediaArtworkPalette(cover: $0) }
+            let data = rememberArtwork ? fresh.flatMap(Self.historyThumbnail) : nil
             DispatchQueue.main.async {
-                guard let self, self.artworkRequest == request, let track = self.track, self.live else { return }
-                self.artwork = NSImage(cgImage: image, size: .zero)
-                if !source.browser { self.remember(track, from: source, artwork: data) }
+                guard let self, self.artworkRequest?.generation == generation, let track = self.track, self.live else { return }
+                if image != nil || self.artworkPresentation != nil {
+                    self.artworkPresentation = image.map { MediaArtwork(image: $0, palette: palette) }
+                }
+                if let data { self.remember(track, from: source, artwork: data) }
             }
         }
 
         switch source {
-        case .vlc: return
+        case .vlc:
+            apply(nil, false)
         case .safari, .chrome, .edge, .firefox:
-            guard let url = URL(string: address) else { return }
+            guard let url = URL(string: address), !address.isEmpty else {
+                apply(nil, false)
+                return
+            }
             artworkDownload = BrowserArtwork.session.dataTask(with: url) { data, response, _ in
-                guard (response as? HTTPURLResponse)?.statusCode == 200, let data, data.count <= 2_000_000 else { return }
-                apply(Self.thumbnail(from: data))
+                let image = data.flatMap { data -> CGImage? in
+                    guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 2_000_000 else { return nil }
+                    return Self.thumbnail(from: data)
+                }
+                apply(image, false)
             }
             artworkDownload?.resume()
         case .spotify:
             guard let url = URL(string: address), url.scheme == "https",
                   let host = url.host()?.lowercased(), host.hasSuffix(".scdn.co") || host.hasSuffix(".spotifycdn.com")
-            else { return }
-            let download = URLSession.shared.dataTask(with: url) { data, response, _ in
-                guard (response as? HTTPURLResponse)?.statusCode == 200, let data else { return }
-                apply(Self.thumbnail(from: data))
+            else {
+                DispatchQueue.global(qos: .utility).async { apply(nil, false) }
+                return
+            }
+            let download = URLSession.shared.dataTask(with: URLRequest(url: url, timeoutInterval: 6)) { data, response, _ in
+                let image = (response as? HTTPURLResponse)?.statusCode == 200 ? data.flatMap(Self.thumbnail(from:)) : nil
+                apply(image, true)
             }
             artworkDownload = download
             download.resume()
         case .music:
             let musicCover = self.musicCover
             DispatchQueue.global(qos: .utility).async {
-                apply(musicCover(id))
+                apply(musicCover(id), true)
             }
         }
     }
@@ -916,8 +912,26 @@ final class MediaStore: ObservableObject {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                        kCGImageSourceCreateThumbnailWithTransform: true,
-                       kCGImageSourceThumbnailMaxPixelSize: 192] as CFDictionary
+                       kCGImageSourceThumbnailMaxPixelSize: 640] as CFDictionary
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options)
+    }
+
+    private static func historyThumbnail(from image: CGImage) -> Data? {
+        let limit = 192
+        let longestSide = max(image.width, image.height)
+        var thumbnail = image
+        if longestSide > limit {
+            let width = max(1, image.width * limit / longestSide)
+            let height = max(1, image.height * limit / longestSide)
+            guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+            context.interpolationQuality = .high
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            guard let result = context.makeImage() else { return nil }
+            thumbnail = result
+        }
+        return NSBitmapImageRep(cgImage: thumbnail).representation(using: .jpeg, properties: [.compressionFactor: 0.8])
     }
 
     static func runScript(_ script: String, arguments: [String] = [], timeout: TimeInterval? = nil) -> (Int32, String) {

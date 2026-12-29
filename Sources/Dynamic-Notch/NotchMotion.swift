@@ -90,7 +90,6 @@ enum NotchMotion {
     static let artwork = Animation.smooth(duration: 0.26)
     static let press = Animation.spring(response: 0.16, dampingFraction: 0.85)
     static let navigationPointerGrace: TimeInterval = 0.40
-    static let artworkGrace: Duration = .milliseconds(220)
 
     static let maximumFrameStep: TimeInterval = 1 / 30
 }
