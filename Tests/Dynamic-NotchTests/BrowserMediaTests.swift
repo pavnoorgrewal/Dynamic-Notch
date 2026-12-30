@@ -37,7 +37,7 @@ final class BrowserMediaTests: XCTestCase {
             let suite = "Notch.DesktopCommands." + UUID().uuidString
             let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
             defer { defaults.removePersistentDomain(forName: suite) }
-            let actions = ["playpause", "set player position to 42", "previous track", "next track"]
+            let actions = ["playpause", "set player position to 42.000", "previous track", "next track"]
             let sent = expectation(description: "\(source) transport commands")
             sent.expectedFulfillmentCount = actions.count
             let lock = NSLock()

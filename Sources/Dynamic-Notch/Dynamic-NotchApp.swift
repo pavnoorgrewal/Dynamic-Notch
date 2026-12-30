@@ -861,6 +861,7 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
 
     func applicationWillTerminate(_ notification: Notification) {
         state.media.stopBrowserMedia()
+        state.media.flushHistory()
         state.prepareFocusForQuit()
         state.awake.stop()
         stopResizing()

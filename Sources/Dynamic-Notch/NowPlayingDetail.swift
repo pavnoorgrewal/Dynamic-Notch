@@ -31,11 +31,6 @@ struct NowPlayingDetail: View {
                 Text("Now Playing").font(NotchDesign.caption).foregroundStyle(muted)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                if media.isReconnecting {
-                    Label("Reconnecting…", systemImage: "arrow.clockwise")
-                        .font(NotchDesign.supporting)
-                        .foregroundStyle(muted)
-                }
                 if media.track == nil { moreOptions }
             }
             .frame(height: 23)
@@ -61,14 +56,16 @@ struct NowPlayingDetail: View {
         }
         .padding(.horizontal, 5)
         .padding(.top, 2)
+        .animation(reduceMotion ? nil : NotchMotion.artwork, value: tint)
     }
 
     private func metadata(_ track: MediaTrack) -> some View {
         let labels = MediaLabels(track)
         return VStack(alignment: .leading, spacing: 2) {
-            ScrollingTrackTitle(title: labels.title, size: 19, height: 23)
+            ScrollingTrackTitle(title: labels.title, size: 19, height: 23, trackIdentity: media.trackIdentity)
             if !labels.subtitle.isEmpty {
-                ScrollingTrackTitle(title: labels.subtitle, size: 12, weight: .regular, height: 16)
+                ScrollingTrackTitle(title: labels.subtitle, size: 12, weight: .regular, height: 16,
+                                    trackIdentity: media.trackIdentity)
                     .foregroundStyle(muted)
             }
         }

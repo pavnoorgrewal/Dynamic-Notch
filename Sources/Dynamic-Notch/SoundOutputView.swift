@@ -39,9 +39,9 @@ struct SoundOutputView: View {
                         MediaSourceArtwork(media: media, size: 42, radius: 9, playing: track.playing)
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        ScrollingTrackTitle(title: track.title)
-                        ScrollingTrackTitle(title: media.isReconnecting ? "Reconnecting…" : MediaLabels(track).subtitle,
-                                            size: 11, weight: .regular, height: 15)
+                        ScrollingTrackTitle(title: track.title, trackIdentity: media.trackIdentity)
+                        ScrollingTrackTitle(title: MediaLabels(track).subtitle, size: 11, weight: .regular, height: 15,
+                                            trackIdentity: media.trackIdentity)
                             .foregroundStyle(muted)
                     }
                     .accessibilityElement(children: .ignore)

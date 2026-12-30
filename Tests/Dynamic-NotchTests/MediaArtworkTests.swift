@@ -87,6 +87,7 @@ final class MediaArtworkTests: XCTestCase {
         let thumbnail = try XCTUnwrap(NSBitmapImageRep(data: stored))
         XCTAssertEqual(thumbnail.pixelsWide, 192)
 
+        media.flushHistory()
         let offline = MediaStore(defaults: defaults, running: { $0 == .music }, run: { _ in (0, output) },
                                  musicCover: { _ in nil }, polls: false)
         offline.refresh()

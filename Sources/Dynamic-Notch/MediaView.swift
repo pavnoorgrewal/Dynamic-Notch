@@ -120,7 +120,7 @@ struct NotchArtwork: View {
                 Image(nsImage: image).resizable().scaledToFill()
                     .frame(width: size, height: size)
                     .id(ObjectIdentifier(image))
-                    .transition(reduceMotion ? .identity : .opacity)
+                    .transition(reduceMotion ? .identity : .asymmetric(insertion: .opacity, removal: .identity))
             } else {
                 Image(systemName: "music.note")
                     .font(.system(size: size * 0.26, weight: .medium)).foregroundStyle(muted)
@@ -170,6 +170,7 @@ struct HomeNowPlaying: View {
     @AppStorage("Notch.mediaArtwork") private var showsArtwork = true
     @AppStorage("Notch.mediaIndicator") private var showsIndicator = true
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.notchMotionReduced) private var reduceMotion
 
     private var tint: Color {
         NotchDesign.playbackTint(artworkTint ? media.artworkAccent : nil, fallback: baseTint, contrast: contrast)
@@ -187,10 +188,10 @@ struct HomeNowPlaying: View {
                             openDetail(.nowPlaying)
                         } label: {
                             VStack(alignment: .leading, spacing: 1) {
-                                ScrollingTrackTitle(title: track.title)
-                                if media.isReconnecting || !track.artist.isEmpty {
-                                    ScrollingTrackTitle(title: media.isReconnecting ? "Reconnecting…" : track.artist,
-                                                        size: 11, weight: .regular, height: 15)
+                                ScrollingTrackTitle(title: track.title, trackIdentity: media.trackIdentity)
+                                if !track.artist.isEmpty {
+                                    ScrollingTrackTitle(title: track.artist, size: 11, weight: .regular, height: 15,
+                                                        trackIdentity: media.trackIdentity)
                                         .foregroundStyle(muted)
                                 }
                             }
@@ -199,7 +200,6 @@ struct HomeNowPlaying: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel([track.title, track.artist].filter { !$0.isEmpty }.joined(separator: ", "))
-                        .accessibilityValue(media.isReconnecting ? "Reconnecting" : "")
                         .accessibilityHint("Opens Now Playing in Dynamic Notch")
                         .help("Open Now Playing")
                         if showsIndicator { PlaybackMark(playing: track.playing, color: tint) }
@@ -227,6 +227,7 @@ struct HomeNowPlaying: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .animation(reduceMotion ? nil : NotchMotion.artwork, value: tint)
         .contextMenu {
             if media.live, let options = media.musicOptions {
                 Toggle("Shuffle", isOn: Binding(get: { options.shuffle }, set: media.setMusicShuffle))
@@ -398,6 +399,7 @@ struct ScrollingTrackTitle: View {
     var size: CGFloat = 13
     var weight: NSFont.Weight = .semibold
     var height: CGFloat = 17
+    var trackIdentity: String?
     @State private var start = Date.now
     @Environment(\.notchMotionReduced) private var reduceMotion
     @Environment(\.notchIsClosing) private var isClosing
@@ -436,7 +438,7 @@ struct ScrollingTrackTitle: View {
         .accessibilityHidden(true)
         .contentTransition(reduceMotion ? .identity : .opacity)
         .animation(reduceMotion ? nil : NotchMotion.artwork, value: title)
-        .onChange(of: title, initial: true) { _, _ in start = .now }
+        .onChange(of: trackIdentity ?? title, initial: true) { _, _ in start = .now }
     }
 }
 

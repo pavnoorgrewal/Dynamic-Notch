@@ -3,19 +3,20 @@ import XCTest
 
 final class MediaRecoveryTests: XCTestCase {
     @MainActor
-    func testTransientFailureFreezesSessionAndDisablesCommandsUntilRecovery() async throws {
+    func testTransientFailureKeepsVerifiedTrackAndControlsAvailable() async throws {
         let fixture = try Fixture()
         let store = fixture.store
         fixture.reply = Self.sample(1)
         store.refresh()
         try await wait { store.track?.id == "track-1" }
-        fixture.reply = (0, "STOPPED")
+        fixture.reply = (0, "")
         store.refresh()
         try await wait { store.isReconnecting }
         XCTAssertEqual(store.track?.id, "track-1")
-        XCTAssertFalse(store.track?.playing ?? true)
-        XCTAssertFalse(store.send(.next))
-        XCTAssertFalse(store.canSeek)
+        XCTAssertTrue(store.track?.playing == true)
+        XCTAssertTrue(store.supports(.next))
+        XCTAssertTrue(store.canSeek)
+        XCTAssertNil(store.connectionIssue)
         let frozen = store.elapsedPosition()
         try await Task.sleep(for: .milliseconds(60))
         XCTAssertEqual(store.elapsedPosition(), frozen)
@@ -101,6 +102,114 @@ final class MediaRecoveryTests: XCTestCase {
         store.retryAutomation()
         try await wait { store.live }
         XCTAssertEqual(lock.withLock { checks }, [false, true])
+    }
+
+    @MainActor
+    func testRapidCommandsOvertakeSlowProbeAndIgnoreItsStaleTrack() async throws {
+        let fixture = try Fixture()
+        let lock = NSLock()
+        let staleProbe = DispatchSemaphore(value: 0)
+        var reads = 0
+        var commands: [String] = []
+        let media = MediaStore(defaults: fixture.defaults, running: { $0 == .music }, run: { script in
+            let isCommand = script.contains("return \"ACK\"")
+            if isCommand {
+                lock.withLock {
+                    if script.contains("next track") { commands.append("next") }
+                    else if script.contains("previous track") { commands.append("previous") }
+                    else if script.contains("playpause") { commands.append("toggle") }
+                }
+                return (0, "ACK")
+            }
+            let snapshot = lock.withLock { () -> (Int, Int) in
+                reads += 1
+                return (reads, commands.count)
+            }
+            if snapshot.0 == 2 {
+                _ = staleProbe.wait(timeout: .now() + 5)
+                return Self.sample(999)
+            }
+            return Self.sample(snapshot.1)
+        }, musicCover: { _ in nil }, polls: false)
+        defer { staleProbe.signal() }
+
+        media.refresh()
+        try await wait { media.track?.id == "track-0" }
+        media.refresh()
+        try await wait { lock.withLock { reads == 2 } }
+        for _ in 0..<10 { XCTAssertTrue(media.send(.next)) }
+        XCTAssertTrue(media.send(.previous))
+        XCTAssertTrue(media.send(.toggle))
+        try await wait { media.track?.id == "track-12" }
+        XCTAssertEqual(lock.withLock { commands }, Array(repeating: "next", count: 10) + ["previous", "toggle"])
+        staleProbe.signal()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(media.track?.id, "track-12")
+        XCTAssertTrue(media.live)
+    }
+
+    @MainActor
+    func testPermissionWarningRequiresAnActualDenialFromTheRelevantSource() async throws {
+        let fixture = try Fixture()
+        let lock = NSLock()
+        var permission: Int32 = 0
+        var spuriousError = false
+        let valid = Self.sample(1)
+        let media = MediaStore(defaults: fixture.defaults, running: { [.music, .vlc].contains($0) }, run: { _ in
+            if lock.withLock({ spuriousError }) { return (1, "Transient helper error (-1743)") }
+            return (valid.0, valid.1.replacingOccurrences(of: "Title 1", with: "Title (-1743)"))
+        }, musicCover: { _ in nil }, polls: false, authorization: { source, _ in
+            source == .vlc ? -1743 : lock.withLock { permission }
+        }, clock: { fixture.now })
+        media.refresh()
+        try await wait { media.track?.title == "Title (-1743)" }
+        XCTAssertEqual(media.source, .music)
+        lock.withLock { spuriousError = true }
+        media.refresh()
+        try await wait { media.isReconnecting }
+        XCTAssertNil(media.connectionIssue)
+        XCTAssertTrue(media.supports(.next))
+
+        fixture.now += 7
+        media.refresh()
+        XCTAssertEqual(media.connectionIssue, "Music playback unavailable.")
+        lock.withLock { spuriousError = false }
+        try await wait {
+            if !media.live { media.refresh() }
+            return media.live
+        }
+        lock.withLock { permission = -1743 }
+        media.refresh()
+        try await wait { media.connectionIssue == "Music access unavailable. See Media Settings." }
+        XCTAssertNil(media.track)
+    }
+
+    @MainActor
+    func testMusicRelaunchCannotRestoreSnapshotFromTerminatedProcess() async throws {
+        let fixture = try Fixture()
+        let lock = NSLock()
+        let oldReply = DispatchSemaphore(value: 0)
+        var reads = 0
+        let media = MediaStore(defaults: fixture.defaults, running: { $0 == .music && fixture.running }, run: { _ in
+            let sample = lock.withLock { reads += 1; return reads }
+            if sample == 2 { _ = oldReply.wait(timeout: .now() + 5) }
+            return Self.sample(sample)
+        }, musicCover: { _ in nil }, polls: false)
+        defer { oldReply.signal() }
+
+        media.refresh()
+        try await wait { media.track?.id == "track-1" }
+        media.refresh()
+        try await wait { lock.withLock { reads == 2 } }
+        fixture.running = false
+        media.providerLifecycleChanged(.music)
+        XCTAssertNil(media.track)
+        fixture.running = true
+        media.providerLifecycleChanged(.music)
+        try await wait { media.track?.id == "track-3" }
+        oldReply.signal()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(media.track?.id, "track-3")
     }
 
     private static func sample(_ index: Int) -> (Int32, String) {
