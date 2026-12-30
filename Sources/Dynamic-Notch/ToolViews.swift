@@ -53,7 +53,7 @@ struct ShelfView: View {
 
     private var dropArea: some View {
         let shape = RoundedRectangle(cornerRadius: NotchDesign.cardRadius, style: .continuous)
-        return VStack(alignment: .leading, spacing: 5) {
+        return ZStack {
             if state.files.isEmpty {
                 VStack(spacing: 4) {
                     Image(systemName: "tray.and.arrow.down")
@@ -68,29 +68,33 @@ struct ShelfView: View {
                         .lineLimit(2)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .transition(reduceMotion ? .identity : .opacity)
             } else {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: 7)], spacing: 7) {
-                        ForEach(state.files) { file in
-                            ShelfFileRow(file: file) { state.removeFile(file) }
-                                .transition(.opacity.combined(with: .offset(y: 4)))
+                VStack(alignment: .leading, spacing: 5) {
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: 7)], spacing: 7) {
+                            ForEach(state.files) { file in
+                                ShelfFileRow(file: file) { state.removeFile(file) }
+                                    .transition(reduceMotion ? .identity : NotchMotion.itemRemoval)
+                            }
                         }
+                        .padding(1)
                     }
-                    .padding(1)
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                if !instruction.isEmpty {
-                    let failed = !targeted && state.shelfMessage != nil
-                    HStack(spacing: 5) {
-                        Image(systemName: targeted ? "tray.and.arrow.down" : failed ? "exclamationmark.circle" : "checkmark.circle")
-                            .foregroundStyle(targeted ? accent : failed ? peach : NotchDesign.system)
-                            .accessibilityHidden(true)
-                        Text(instruction).foregroundStyle(targeted ? paper : muted)
+                    .scrollBounceBehavior(.basedOnSize)
+                    if !instruction.isEmpty {
+                        let failed = !targeted && state.shelfMessage != nil
+                        HStack(spacing: 5) {
+                            Image(systemName: targeted ? "tray.and.arrow.down" : failed ? "exclamationmark.circle" : "checkmark.circle")
+                                .foregroundStyle(targeted ? accent : failed ? peach : NotchDesign.system)
+                                .accessibilityHidden(true)
+                            Text(instruction).foregroundStyle(targeted ? paper : muted)
+                        }
+                        .font(NotchDesign.caption)
+                        .lineLimit(1)
+                        .contentTransition(.opacity)
                     }
-                    .font(NotchDesign.caption)
-                    .lineLimit(1)
-                    .contentTransition(.opacity)
                 }
+                .transition(reduceMotion ? .identity : NotchMotion.itemRemoval)
             }
         }
         .padding(.horizontal, 10)
@@ -121,6 +125,7 @@ private struct ShelfFileRow: View {
 
     var body: some View {
         let url = resolvedURL ?? file.originalURL
+        let drag = { NSItemProvider(object: url as NSURL) }
         VStack(spacing: 5) {
             Group {
                 if let thumbnail { Image(nsImage: thumbnail).resizable().scaledToFit() }
@@ -130,13 +135,23 @@ private struct ShelfFileRow: View {
                 }
             }
             .frame(width: 34, height: 34)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .onDrag(drag)
+            .padding(.horizontal, ItemRemovalButton.hitSize)
             .accessibilityHidden(true)
             Text(url.isFileURL ? url.lastPathComponent : url.host ?? url.absoluteString)
                 .font(NotchDesign.caption)
                 .lineLimit(1).truncationMode(.middle)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+                .onDrag(drag)
         }
-        .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, minHeight: 66)
+        .overlay(alignment: .topTrailing) {
+            ItemRemovalButton(title: "Remove from Drop Box", action: remove)
+        }
         .background(.white.opacity(hovered ? 0.11 : 0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .onHover { hovered = $0 }
@@ -154,7 +169,6 @@ private struct ShelfFileRow: View {
                 thumbnail = preview.nsImage
             }
         }
-        .onDrag { NSItemProvider(object: url as NSURL) }
         .contextMenu {
             if url.isFileURL {
                 Button("Quick Look") { ShelfPreview.shared.open(url) }

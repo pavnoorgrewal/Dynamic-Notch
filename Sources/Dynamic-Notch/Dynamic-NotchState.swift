@@ -51,7 +51,11 @@ enum DynamicNotchTab: String, Codable, CaseIterable, Identifiable {
 final class DynamicNotchState: ObservableObject {
     let defaults: UserDefaults
     @Published var expanded = false {
-        didSet { if oldValue != expanded { updateCameraVisibility() } }
+        didSet {
+            guard oldValue != expanded else { return }
+            if !expanded { preservesFilledShelfHeight = false }
+            updateCameraVisibility()
+        }
     }
     @Published var hoverAcknowledged = false
     @Published var compactMediaPreview = false
@@ -59,6 +63,7 @@ final class DynamicNotchState: ObservableObject {
     private var feedbackTask: Task<Void, Never>?
     @Published var shelfDropTargeted = false
     @Published private(set) var dropPreview: DropPreview?
+    private var preservesFilledShelfHeight = false
 
     struct DropPreview: Equatable {
         let route: NotchRoute
@@ -153,7 +158,10 @@ final class DynamicNotchState: ObservableObject {
     }
 
     @Published private(set) var route: NotchRoute = .home {
-        didSet { updateCameraVisibility() }
+        didSet {
+            if route != .dropBox { preservesFilledShelfHeight = false }
+            updateCameraVisibility()
+        }
     }
     var page: NotchPage { route.page }
     var detail: NotchDetail? {
@@ -304,7 +312,7 @@ final class DynamicNotchState: ObservableObject {
             let size = homePresentationLayout.measured(mediaAvailable: hasMediaSession,
                                                        agendaHasEvents: !agenda.upcoming.isEmpty || (!agenda.today && !agenda.events.isEmpty))
             return layout.frame(for: resolved, homeWidth: size.width, homeHeight: size.height,
-                                dropBoxHasFiles: !files.isEmpty && widgetIsEnabled(.shelf))
+                                dropBoxHasFiles: (!files.isEmpty || preservesFilledShelfHeight) && widgetIsEnabled(.shelf))
         default:
             return layout.frame(for: resolved, compactTimerLong: compactTimerLong)
         }
@@ -703,7 +711,12 @@ final class DynamicNotchState: ObservableObject {
     }
 
     func removeFile(_ file: ShelfFile) {
-        files.removeAll { $0.id == file.id }
+        guard let index = files.firstIndex(where: { $0.id == file.id }) else { return }
+        if files.count == 1 && expanded && route == .dropBox {
+            // Crossfade to empty without moving the dock during this visit.
+            preservesFilledShelfHeight = true
+        }
+        files.remove(at: index)
         shelfMessage = nil
         shelfReceipt = nil
     }

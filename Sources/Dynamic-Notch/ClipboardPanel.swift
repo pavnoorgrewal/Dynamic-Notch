@@ -96,29 +96,35 @@ struct ClipboardPanel: View {
                     .help("Save copied content locally. Pause and retention are in Clipboard Settings.")
             }
             filterBar
-            if entries.isEmpty {
-                EmptyNotice(icon: "clipboard", title: store.clipboardQuery.isEmpty && store.clipboardFilter == "All" ? "No saved clips" : "No matching clips",
-                            detail: emptyMessage,
-                            tint: NotchDesign.clipboard)
-            } else {
-                GeometryReader { geometry in
-                    let height = min(132, max(0, geometry.size.height - 4))
-                    ScrollView(.horizontal) {
-                        LazyHStack(spacing: 9) {
-                            ForEach(entries) { entry in
-                                if height >= 78 { card(entry, height: height) }
-                                else { compactCard(entry, height: height) }
+            ZStack {
+                if entries.isEmpty {
+                    EmptyNotice(icon: "clipboard", title: store.clipboardQuery.isEmpty && store.clipboardFilter == "All" ? "No saved clips" : "No matching clips",
+                                detail: emptyMessage, tint: NotchDesign.clipboard)
+                        .transition(reduceMotion ? .identity : .opacity)
+                } else {
+                    GeometryReader { geometry in
+                        let height = min(132, max(0, geometry.size.height - 4))
+                        ScrollView(.horizontal) {
+                            LazyHStack(spacing: 9) {
+                                ForEach(entries) { entry in
+                                    Group {
+                                        if height >= 78 { card(entry, height: height) }
+                                        else { compactCard(entry, height: height) }
+                                    }
+                                    .transition(reduceMotion ? .identity : NotchMotion.itemRemoval)
+                                }
                             }
+                            .padding(.vertical, 2)
+                            .scrollTargetLayout()
                         }
-                        .padding(.vertical, 2)
-                        .scrollTargetLayout()
+                        .scrollTargetBehavior(.viewAligned)
+                        .scrollIndicators(.hidden)
                     }
-                    .scrollTargetBehavior(.viewAligned)
-                    .scrollIndicators(.hidden)
+                    .id(store.clipboardFilter)
+                    .transition(reduceMotion ? .identity : .opacity)
                 }
-                .id(store.clipboardFilter)
-                .transition(.opacity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: store.clipboardFilter)
         .onAppear { store.trimHistory() }
@@ -174,12 +180,17 @@ struct ClipboardPanel: View {
     }
 
     private func card(_ entry: WorkspaceClip, height: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            preview(entry, height: max(50, height - 27))
-                .frame(maxWidth: .infinity)
-                .frame(height: max(50, height - 27))
-                .clipped()
-                .onDrag { drag(entry) }
+        let width: CGFloat = 132
+        let previewHeight = height - 27
+        return VStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 0) {
+                preview(entry, width: width - ItemRemovalButton.hitSize, height: previewHeight)
+                    .frame(width: width - ItemRemovalButton.hitSize, height: previewHeight)
+                    .clipped()
+                    .contentShape(Rectangle())
+                    .onDrag { drag(entry) }
+                removalButton(entry)
+            }
             HStack(spacing: 4) {
                 Text(entry.category.rawValue).font(.system(size: 10, weight: .medium))
                 if let date = entry.date {
@@ -192,7 +203,7 @@ struct ClipboardPanel: View {
             .padding(.horizontal, 6)
             .frame(height: 27)
         }
-        .frame(width: 132, height: height)
+        .frame(width: width, height: height)
         .background(NotchDesign.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: 12)
@@ -219,9 +230,19 @@ struct ClipboardPanel: View {
             clipActions(entry)
         }
         .padding(.horizontal, 7)
-        .frame(width: 153, height: height)
+        .frame(width: 153 - ItemRemovalButton.hitSize, height: height)
+        .frame(width: 153, alignment: .leading)
+        .overlay(alignment: .topTrailing) { removalButton(entry) }
         .background(NotchDesign.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .contextMenu { clipMenu(entry) }
+    }
+
+    private func removalButton(_ entry: WorkspaceClip) -> some View {
+        ItemRemovalButton(title: "Remove from Clipboard History") { remove(entry.id) }
+    }
+
+    private func remove(_ id: UUID) {
+        withAnimation(reduceMotion ? nil : NotchMotion.selection) { store.remove(id) }
     }
 
     @ViewBuilder private func clipActions(_ entry: WorkspaceClip) -> some View {
@@ -241,13 +262,13 @@ struct ClipboardPanel: View {
             tags = (entry.tags ?? []).joined(separator: ", ")
             editing = entry.id
         }
-        Button("Delete", role: .destructive) { store.remove(entry.id) }
+        Button("Delete", role: .destructive) { remove(entry.id) }
     }
 
-    @ViewBuilder private func preview(_ entry: WorkspaceClip, height: CGFloat) -> some View {
+    @ViewBuilder private func preview(_ entry: WorkspaceClip, width: CGFloat, height: CGFloat) -> some View {
         if entry.category == .image, let payload = entry.payload, let image = NSImage(data: payload) {
             Image(nsImage: image).resizable().scaledToFill()
-                .frame(width: 132, height: height)
+                .frame(width: width, height: height)
                 .accessibilityLabel(entry.text)
         } else if entry.category == .color, let rgb = ClipKind.colorComponents(entry.text.trimmingCharacters(in: .whitespacesAndNewlines)) {
             ZStack {

@@ -55,6 +55,27 @@ enum NotchSurfaceMode: Equatable {
     }
 }
 
+struct ItemRemovalButton: View {
+    static let hitSize: CGFloat = 24
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(NotchDesign.primaryText)
+                .frame(width: 18, height: 18)
+                .notchGlass(in: Circle(), tint: .black.opacity(0.22))
+                .frame(width: Self.hitSize, height: Self.hitSize)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(NotchButtonStyle(radius: Self.hitSize / 2))
+        .help(title)
+        .accessibilityLabel(title)
+    }
+}
+
 extension View {
     func notchGlass<S: Shape>(in shape: S, tint: Color = .clear, interactive: Bool = false) -> some View {
         modifier(NotchGlassSurface(shape: shape, tint: tint, interactive: interactive))

@@ -86,6 +86,7 @@ enum NotchMotion {
     static let monthSwitch = Animation.smooth(duration: 0.19)
     static let soundOutput = Animation.spring(response: 0.27, dampingFraction: 0.92)
     static let selection = Animation.spring(response: 0.28, dampingFraction: 0.90)
+    static let itemRemoval = AnyTransition.asymmetric(insertion: .opacity, removal: .opacity.combined(with: .scale(scale: 0.94)))
     static let hover = Animation.easeOut(duration: 0.16)
     static let artwork = Animation.smooth(duration: 0.26)
     static let press = Animation.spring(response: 0.16, dampingFraction: 0.85)
