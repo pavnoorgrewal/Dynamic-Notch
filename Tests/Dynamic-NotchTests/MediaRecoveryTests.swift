@@ -64,12 +64,16 @@ final class MediaRecoveryTests: XCTestCase {
         for step in 1...60 {
             if step.isMultiple(of: 5) {
                 fixture.reply = (0, "RETRY")
-                store.refresh()
-                try await wait { store.isReconnecting }
+                try await wait {
+                    if !store.isReconnecting { store.refresh() }
+                    return store.isReconnecting
+                }
                 XCTAssertEqual(store.track?.id, "track-\(step - 1)")
                 fixture.reply = Self.sample(step - 1)
-                store.refresh()
-                try await wait { store.live }
+                try await wait {
+                    if store.isReconnecting { store.refresh() }
+                    return !store.isReconnecting && store.live
+                }
             }
             fixture.reply = Self.sample(step)
             XCTAssertTrue(store.send(.next))
@@ -210,6 +214,42 @@ final class MediaRecoveryTests: XCTestCase {
         oldReply.signal()
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(media.track?.id, "track-3")
+    }
+
+    @MainActor
+    func testNativeMusicProbeKeepsVerifiedFieldsWhenOptionalReadsTimeOut() async throws {
+        let fixture = try Fixture()
+        let media = MediaStore(defaults: fixture.defaults, running: { $0 == .music }, run: { _ in
+            XCTFail("Music metadata should use the native probe when available")
+            return (0, "RETRY")
+        }, musicCover: { _ in nil }, polls: false, musicProbe: { fixture.reply })
+
+        fixture.reply = (0, ["paused", "First", "Artist", "25", "180", "first", "", "Album",
+                             "true", "all", "true"].joined(separator: "\u{1e}"))
+        media.refresh()
+        try await wait { media.track?.id == "first" }
+        let partial = ["playing", "First", "missing value", "missing value", "missing value", "first", "", "missing value"]
+        fixture.reply = (0, partial.joined(separator: "\u{1e}"))
+        media.refresh()
+        try await wait { media.track?.playing == true }
+        XCTAssertFalse(media.isReconnecting)
+        XCTAssertEqual(media.track?.elapsed, 25)
+        XCTAssertEqual(media.track?.duration, 180)
+        XCTAssertEqual(media.track?.artist, "Artist")
+        XCTAssertEqual(media.track?.album, "Album")
+        XCTAssertEqual(media.musicOptions?.favorite, true)
+        XCTAssertTrue(media.canSeek)
+
+        var next = partial
+        next[1] = "Second"
+        next[5] = "second"
+        fixture.reply = (0, next.joined(separator: "\u{1e}"))
+        media.refresh()
+        try await wait { media.track?.id == "second" }
+        XCTAssertEqual(media.track?.elapsed, 0)
+        XCTAssertEqual(media.track?.artist, "")
+        XCTAssertNil(media.track?.album)
+        XCTAssertNil(media.musicOptions)
     }
 
     private static func sample(_ index: Int) -> (Int32, String) {

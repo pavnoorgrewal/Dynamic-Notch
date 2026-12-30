@@ -218,14 +218,15 @@ final class MediaStore: ObservableObject {
     private var browserReceipts: [SessionKey: QueuedBrowserCommand] = [:]
 
     struct Session {
-        let track: MediaTrack
+        var track: MediaTrack
         var options: MusicPlaybackOptions?
         let artworkURL: String
         let browserArtwork: Data?
         let updatedAt: Date
         var activityAt: Date
-        let canSeek: Bool
+        var canSeek: Bool
         let commands: Set<MediaCommand>
+        private let missingFields: Set<Int>
 
         init?(output: String, source: MediaSource, updatedAt: Date = .now) {
             let fields = output.components(separatedBy: "\u{1E}")
@@ -237,6 +238,7 @@ final class MediaStore: ObservableObject {
             }
             let fallbackID = [fields[1], fields[2], fields[4]].joined(separator: " / ")
             let id = fields[5].isEmpty || fields[5] == "missing value" ? fallbackID : fields[5]
+            missingFields = Set([2, 3, 4, 7].filter { fields[$0] == "missing value" })
             track = MediaTrack(id: id, title: fields[1], artist: fields[2] == "missing value" ? "" : fields[2],
                                playing: fields[0] == "playing", elapsed: number(fields[3]), duration: number(fields[4]),
                                album: fields[7].isEmpty || fields[7] == "missing value" ? nil : fields[7])
@@ -252,6 +254,7 @@ final class MediaStore: ObservableObject {
         }
 
         init(browser: BrowserPlayback, updatedAt: Date = .now) {
+            missingFields = []
             track = MediaTrack(id: browser.id.uuidString, title: browser.title, artist: browser.artist,
                                playing: browser.playing, elapsed: browser.position, duration: browser.duration ?? 0,
                                album: browser.album.isEmpty ? nil : browser.album, playbackRate: browser.rate)
@@ -265,6 +268,22 @@ final class MediaStore: ObservableObject {
             if browser.previous == true { available.insert(.previous) }
             if browser.next == true { available.insert(.next) }
             commands = available
+        }
+
+        mutating func retainMissingFields(from previous: Self) {
+            guard track.id == previous.track.id else { return }
+            if options == nil { options = previous.options }
+            guard !missingFields.isEmpty else { return }
+            let last = previous.track
+            let age = max(0, updatedAt.timeIntervalSince(previous.updatedAt))
+            let duration = missingFields.contains(4) ? last.duration : track.duration
+            let estimatedPosition = min(duration, last.elapsed + age * last.rate)
+            track = MediaTrack(id: track.id, title: track.title,
+                               artist: missingFields.contains(2) ? last.artist : track.artist,
+                               playing: track.playing, elapsed: missingFields.contains(3) ? estimatedPosition : track.elapsed,
+                               duration: duration, album: missingFields.contains(7) ? last.album : track.album,
+                               playbackRate: track.playbackRate)
+            canSeek = duration > 0
         }
 
         static func preferred<Key: Hashable>(in sessions: [Key: Session], current: Key?) -> Key? {
@@ -297,6 +316,7 @@ final class MediaStore: ObservableObject {
     private let defaults: UserDefaults
     private let running: (MediaSource) -> Bool
     private let run: (String) -> (Int32, String)
+    private let musicProbe: (() -> (Int32, String))?
     private let musicTransport: ((MediaCommand) -> Int32)?
     private let musicCover: (String) -> CGImage?
     private let historyWriter = DispatchQueue(label: "local.cove.notch.media.history", qos: .utility)
@@ -304,19 +324,20 @@ final class MediaStore: ObservableObject {
     convenience init(defaults: UserDefaults = .standard) {
         self.init(defaults: defaults, running: { $0.running }, run: { Self.runScript($0, timeout: 4) },
                   musicCover: Self.musicArtwork, polls: true, authorization: Self.automationPreflight,
-                  musicTransport: MusicAppleEvents.send)
+                  musicTransport: MusicAppleEvents.send, musicProbe: MusicAppleEvents.sample)
     }
 
     init(defaults: UserDefaults, running: @escaping (MediaSource) -> Bool,
          run: @escaping (String) -> (Int32, String), musicCover: @escaping (String) -> CGImage?, polls: Bool,
          authorization: @escaping (MediaSource, Bool) -> Int32 = { _, _ in 0 },
          clock: @escaping () -> Date = { .now }, recoveryLimit: TimeInterval = 6,
-         musicTransport: ((MediaCommand) -> Int32)? = nil) {
+         musicTransport: ((MediaCommand) -> Int32)? = nil, musicProbe: (() -> (Int32, String))? = nil) {
         self.defaults = defaults
         self.running = running
         self.run = run
         self.musicCover = musicCover
         self.musicTransport = musicTransport
+        self.musicProbe = musicProbe
         self.authorization = authorization
         self.clock = clock
         self.recoveryLimit = recoveryLimit
@@ -559,6 +580,7 @@ final class MediaStore: ObservableObject {
         }
         let epoch = desktopEpoch
         let run = self.run
+        let musicProbe = self.musicProbe
         let authorize = self.authorization
         for source in unprobed {
             let probe = UUID()
@@ -570,7 +592,14 @@ final class MediaStore: ObservableObject {
                 let interval = NotchPerformance.signpost.beginInterval("Desktop adapter",
                     id: NotchPerformance.signpost.makeSignpostID())
                 let status = authorize(source, ask)
-                let result = status == 0 ? run(Self.script(source: source)) : (status, "Automation preflight")
+                let result: (Int32, String)
+                if status != 0 { result = (status, "Automation preflight") }
+                else if source == .music, let musicProbe {
+                    let native = musicProbe()
+                    // Older Music versions may decline the native object query.
+                    result = native.0 == Int32(errAEEventNotHandled) ? run(Self.script(source: source)) : native
+                }
+                else { result = run(Self.script(source: source)) }
                 let permission = status == 0 && Self.isConsentError(Self.scriptError(result))
                     ? authorize(source, false) : status
                 let sampledAt = Date.now
@@ -1075,7 +1104,7 @@ final class MediaStore: ObservableObject {
         stoppedSince.removeValue(forKey: key)
         current.activityAt = requestedAt
         if let previous, previous.track.id == current.track.id {
-            if current.options == nil { current.options = previous.options }
+            current.retainMissingFields(from: previous)
             if previous.track.playing == current.track.playing { current.activityAt = previous.activityAt }
         }
         sessions[key] = current
