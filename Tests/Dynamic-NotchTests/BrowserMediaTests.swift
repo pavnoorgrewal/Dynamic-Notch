@@ -137,10 +137,39 @@ final class BrowserMediaTests: XCTestCase {
         XCTAssertNil(media.track)
     }
 
-    func testArtworkRestrictsBrowserRequestsToExpectedImageHosts() {
-        XCTAssertNotNil(playback(artwork: "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg").thumbnail)
-        XCTAssertNil(playback(artwork: "http://127.0.0.1/image.jpg").thumbnail)
-        XCTAssertNil(playback(artwork: "https://i.ytimg.com@localhost/vi/hq.jpg").thumbnail)
-        XCTAssertNil(playback(artwork: "https://i.ytimg.com/vi/test.jpg?user=someone").thumbnail)
+    func testBrowserArtworkUsesOnlyBoundedInlineImages() {
+        XCTAssertEqual(playback(artwork: "data:image/png;base64,AA==").thumbnailData, Data([0]))
+        XCTAssertNil(playback(artwork: "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg").thumbnailData)
+        XCTAssertNil(playback(artwork: "data:image/svg+xml;base64,AA==").thumbnailData)
+        XCTAssertNil(playback(artwork: "data:image/jpeg;base64,invalid").thumbnailData)
+        XCTAssertNil(playback(artwork: "data:image/webp;base64," + String(repeating: "AAAA", count: 2200)).thumbnailData)
     }
+
+    @MainActor
+    func testSequencedBrowserReportsDiscardReplaysAndRejectSeekWithoutLosingPlayback() throws {
+        let suite = "Notch.BrowserSequencing." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "Notch.browserMedia")
+        let store = MediaStore(defaults: defaults, running: { _ in false }, run: { _ in (0, "") },
+                               musicCover: { _ in nil }, polls: false)
+        let instance = UUID()
+        let media = playback()
+        func packet(_ sequence: UInt64, media: BrowserPlayback?, receipt: BrowserReceipt? = nil) -> BrowserPacket {
+            BrowserPacket(source: .chrome, report: .init(instance: instance, media: media, sequence: sequence, receipt: receipt))
+        }
+        store.receiveBrowser(packet(1, media: media))
+        store.seek(to: 49)
+        let next = try XCTUnwrap(store.receiveBrowser(packet(2, media: media)).command)
+        let request = try XCTUnwrap(next.request)
+        XCTAssertEqual(next.position, 49)
+        XCTAssertNil(store.receiveBrowser(packet(2, media: media)).command)
+        let denied = BrowserReceipt(request: request, id: media.id, applied: false)
+        store.receiveBrowser(packet(3, media: media, receipt: denied))
+        XCTAssertLessThan(store.elapsedPosition(), 20)
+        store.receiveBrowser(packet(4, media: nil))
+        store.receiveBrowser(packet(2, media: media))
+        XCTAssertNil(store.track)
+    }
+
 }

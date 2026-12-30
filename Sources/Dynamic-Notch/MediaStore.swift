@@ -3,6 +3,7 @@ import Carbon
 import Combine
 import ImageIO
 import OSLog
+import SafariServices
 
 enum MediaSource: String, CaseIterable, Identifiable, Codable {
     case music = "Music"
@@ -166,7 +167,7 @@ final class MediaStore: ObservableObject {
         let session = track != nil ? "\(source.rawValue) · \(status)" : error ?? "No detected session"
         let bridge = bridgeEnabled ? "Enabled" : "Off"
         let blocked = denied.map(\.rawValue).sorted().joined(separator: ", ")
-        let safari = safariEnabled ? safariDiagnostic ?? "Waiting for a connection check" : "Off"
+        let safari = safariEnabled ? safariMessage : "Off"
         return ["Session: \(session)", "Browser bridge: \(bridge)",
                 "Media detection: \(detectionEnabled ? "On" : "Off")",
                 "Safari: \(safari)",
@@ -174,24 +175,38 @@ final class MediaStore: ObservableObject {
             .joined(separator: "\n")
     }
     @Published private(set) var playbackRevision = 0
-    @Published private(set) var safariStatus: SafariMedia.Status?
-    @Published private(set) var safariDiagnostic: String?
-    var safariMessage: String? { safariStatus?.message }
-    var connectionIssue: String? { error ?? (safariStatus?.isFailure == true ? safariMessage : nil) }
+    @Published private var safariMailboxReady: Bool?
+    @Published private(set) var safariSetupIssue: String?
+    var safariAvailable: Bool { SafariMediaBridge.isConfigured }
+    var safariMessage: String {
+        if !safariAvailable { return "Safari integration requires a signed build configured for the extension." }
+        if !safariEnabled { return "Safari media is off." }
+        if !detectionEnabled { return "Enable media detection to connect Safari." }
+        if track != nil && source == .safari {
+            return isReconnecting ? "Reconnecting to Safari…" : "Safari playback connected."
+        }
+        if safariMailboxReady == false { return "The Safari extension’s shared container is unavailable." }
+        return "Enable the extension in Safari and allow access on YouTube or YouTube Music."
+    }
+    var connectionIssue: String? { error }
     private var browserSocket: BrowserSocket?
+    private var safariBridge: SafariMediaBridge?
     private typealias QueuedBrowserCommand = (instruction: BrowserInstruction, time: Date)
     private var browserCommands: [SessionKey: [QueuedBrowserCommand]] = [:]
     private var browserFocus: [SessionKey: QueuedBrowserCommand] = [:]
-    private var safariProbing = false
-    private var safariConsentRequested = false
-    private var safariRetryAfter = Date.distantPast
-    private var safariConfiguration = 0
-    private let safariQueue = DispatchQueue(label: "local.cove.notch.safari", qos: .utility)
+    private struct BrowserSequence {
+        let value: UInt64
+        let producer: UUID?
+        let received: Date
+    }
+    private var browserSequences: [SessionKey: BrowserSequence] = [:]
+    private var browserReceipts: [SessionKey: QueuedBrowserCommand] = [:]
 
     struct Session {
         let track: MediaTrack
         let options: MusicPlaybackOptions?
         let artworkURL: String
+        let browserArtwork: Data?
         let updatedAt: Date
         var activityAt: Date
         let canSeek: Bool
@@ -214,6 +229,7 @@ final class MediaStore: ObservableObject {
                 options = MusicPlaybackOptions(shuffle: fields[8] == "true", repeatMode: repeatMode, favorite: fields[10] == "true")
             } else { options = nil }
             artworkURL = fields[6]
+            browserArtwork = nil
             canSeek = track.duration > 0
             commands = [.previous, .toggle, .next]
             self.updatedAt = updatedAt
@@ -225,11 +241,15 @@ final class MediaStore: ObservableObject {
                                playing: browser.playing, elapsed: browser.position, duration: browser.duration ?? 0,
                                album: browser.album.isEmpty ? nil : browser.album, playbackRate: browser.rate)
             options = nil
-            artworkURL = browser.thumbnail?.absoluteString ?? ""
+            artworkURL = browser.thumbnailData == nil ? "" : browser.artwork ?? ""
+            browserArtwork = browser.thumbnailData
             self.updatedAt = updatedAt
             activityAt = updatedAt
             canSeek = browser.seek && track.duration > 0
-            commands = [.toggle]
+            var available: Set<MediaCommand> = [.toggle]
+            if browser.previous == true { available.insert(.previous) }
+            if browser.next == true { available.insert(.next) }
+            commands = available
         }
 
         static func preferred<Key: Hashable>(in sessions: [Key: Session], current: Key?) -> Key? {
@@ -263,8 +283,6 @@ final class MediaStore: ObservableObject {
     private let running: (MediaSource) -> Bool
     private let run: (String) -> (Int32, String)
     private let musicCover: (String) -> CGImage?
-    private let safariProbe: (UUID?, Bool) -> SafariMedia.Result
-    private let safariSend: (BrowserInstruction) -> SafariMedia.Result
 
     convenience init(defaults: UserDefaults = .standard) {
         self.init(defaults: defaults, running: { $0.running }, run: { Self.runScript($0, timeout: 10) },
@@ -273,22 +291,18 @@ final class MediaStore: ObservableObject {
 
     init(defaults: UserDefaults, running: @escaping (MediaSource) -> Bool,
          run: @escaping (String) -> (Int32, String), musicCover: @escaping (String) -> CGImage?, polls: Bool,
-         safariProbe: @escaping (UUID?, Bool) -> SafariMedia.Result = SafariMedia.probe,
-         safariSend: @escaping (BrowserInstruction) -> SafariMedia.Result = SafariMedia.send,
          authorization: @escaping (MediaSource, Bool) -> Int32 = { _, _ in 0 },
          clock: @escaping () -> Date = { .now }, recoveryLimit: TimeInterval = 6) {
         self.defaults = defaults
         self.running = running
         self.run = run
         self.musicCover = musicCover
-        self.safariProbe = safariProbe
-        self.safariSend = safariSend
         self.authorization = authorization
         self.clock = clock
         self.recoveryLimit = recoveryLimit
         history = (defaults.data(forKey: "Media.history").flatMap { try? JSONDecoder().decode([RecentTrack].self, from: $0) } ?? [])
         if polls {
-            SafariMedia.logger.notice("Safari opt-in at launch: \(self.safariEnabled, privacy: .public)")
+            safariBridge = SafariMediaBridge()
             let socket = BrowserSocket()
             browserSocket = socket
             socket.start { [weak self] packet in self?.receiveBrowser(packet) ?? BrowserReply() }
@@ -300,7 +314,7 @@ final class MediaStore: ObservableObject {
                     guard let self else { return }
                     if notification.name == NSWorkspace.didWakeNotification {
                         self.desktopEpoch += 1
-                        self.safariConfiguration += 1
+                        self.safariBridge?.stop()
                         for key in self.sessions.keys { self.interrupt(key, at: self.clock(), reason: "Mac woke") }
                         self.refreshAfterProbe = true
                     } else {
@@ -308,7 +322,7 @@ final class MediaStore: ObservableObject {
                               let source = MediaSource.allCases.first(where: { $0.bundleID == app.bundleIdentifier }) else { return }
                         if self.selectedSession?.source == source { self.lastSourceClosed = source }
                         self.sourceGenerations[source, default: 0] += 1
-                        if source == .safari { self.safariConfiguration += 1 }
+                        if source == .safari { self.safariBridge?.stop() }
                         for key in self.sessions.keys where key.source == source { self.removeSession(key) }
                         self.refreshAfterProbe = true
                     }
@@ -414,10 +428,12 @@ final class MediaStore: ObservableObject {
             }
             return
         }
-        NSWorkspace.shared.openApplication(at: app, configuration: config)
         if source.browser {
             sendBrowser(.focus, position: nil)
-        } else if source == .music, track.id.range(of: #"\A[0-9A-Fa-f]{16}\z"#, options: .regularExpression) != nil {
+            return
+        }
+        NSWorkspace.shared.openApplication(at: app, configuration: config)
+        if source == .music, track.id.range(of: #"\A[0-9A-Fa-f]{16}\z"#, options: .regularExpression) != nil {
             DispatchQueue.global(qos: .userInitiated).async {
                 _ = Self.runScript("""
                     on run argv
@@ -446,27 +462,38 @@ final class MediaStore: ObservableObject {
 
     private var detectionEnabled: Bool { defaults.object(forKey: "Notch.mediaEnabled") as? Bool ?? true }
     private var bridgeEnabled: Bool { defaults.bool(forKey: "Notch.browserMedia") }
-    private var safariEnabled: Bool { defaults.bool(forKey: "Notch.safariMedia") }
+    private var safariEnabled: Bool { defaults.bool(forKey: "Notch.safariWebMedia") }
 
-    func checkSafariConnection() {
-        guard detectionEnabled, safariEnabled else { return }
-        safariConsentRequested = true
-        safariRetryAfter = .distantPast
-        refreshSafari()
+    func openSafariExtensionSettings() {
+        guard safariAvailable else { return }
+        safariSetupIssue = nil
+        SFSafariApplication.showPreferencesForExtension(withIdentifier: SafariMailbox.extensionID) { [weak self] error in
+            DispatchQueue.main.async { [weak self] in
+                if error != nil { self?.safariSetupIssue = "Open Safari → Settings → Extensions to enable Dynamic Notch." }
+            }
+        }
+    }
+
+    func stopBrowserMedia() {
+        safariBridge?.stop(waitForCleanup: true)
     }
 
     func reloadConfiguration() {
-        safariConfiguration += 1
-        safariConsentRequested = false
-        safariRetryAfter = .distantPast
-        safariStatus = nil
-        safariDiagnostic = nil
-        SafariMedia.logger.notice("Safari integration enabled: \(self.safariEnabled, privacy: .public)")
+        safariSetupIssue = nil
         refresh()
         schedulePoll()
     }
 
+    private func updateSafariBridge() {
+        safariBridge?.update(enabled: detectionEnabled && safariEnabled && running(.safari),
+                             receive: { [weak self] packet, date in self?.receiveBrowser(packet, at: date) ?? BrowserReply() },
+                             updateStatus: { [weak self] ready in
+                                 if self?.safariMailboxReady != ready { self?.safariMailboxReady = ready }
+                             })
+    }
+
     func refresh() {
+        updateSafariBridge()
         guard detectionEnabled else {
             desktopEpoch += 1
             refreshAfterProbe = false
@@ -479,13 +506,14 @@ final class MediaStore: ObservableObject {
             pendingCommands.removeAll()
             browserCommands = [:]
             browserFocus = [:]
+            browserSequences = [:]
+            browserReceipts = [:]
             publishSelection()
             return
         }
         let time = clock()
         expireSessions(at: time)
         purgeBrowserSessions(at: time)
-        refreshSafari()
         let desktop = MediaSource.allCases.filter { !$0.browser }
         let active = desktop.filter { running($0) && !denied.contains($0) && !needsConsent.contains($0) }
         for source in desktop where !active.contains(source) {
@@ -494,8 +522,7 @@ final class MediaStore: ObservableObject {
             removeSession(key)
         }
         let freshness = max(7, (pollInterval ?? 2) * 2 + 2)
-        for (key, session) in sessions where desktopProbes.contains(key.source) ||
-            (key.source == .safari && safariProbing) {
+        for (key, session) in sessions where desktopProbes.contains(key.source) {
             if time.timeIntervalSince(session.updatedAt) > freshness {
                 interrupt(key, at: time, reason: "provider query stalled")
             }
@@ -532,39 +559,70 @@ final class MediaStore: ObservableObject {
         }
     }
 
+    private func browserEnabled(_ source: MediaSource) -> Bool {
+        source == .safari ? safariEnabled && running(.safari) : bridgeEnabled && source.extensionBrowser
+    }
+
     @discardableResult
     func receiveBrowser(_ packet: BrowserPacket, at now: Date = .now) -> BrowserReply {
-        guard packet.source.extensionBrowser, detectionEnabled, bridgeEnabled else { return BrowserReply() }
-        let key = SessionKey.browser(packet.source, packet.report.instance)
+        let source = packet.source
+        let key = SessionKey.browser(source, packet.report.instance)
+        guard detectionEnabled, browserEnabled(source), packet.report.media?.valid ?? true,
+              packet.report.sentAt == nil || packet.report.isRecent(at: now) else { return BrowserReply() }
         purgeBrowserSessions(at: now)
-        if let browser = packet.report.media, browser.valid {
-            if sessions[key] == nil && sessions.keys.filter({ $0.source.extensionBrowser }).count >= 24 {
+        if let sequence = packet.report.sequence {
+            let producer = source == .safari ? packet.report.producer : nil
+            if let previous = browserSequences[key] {
+                guard now >= previous.received else { return BrowserReply() }
+                if previous.producer == producer && previous.value >= sequence { return BrowserReply() }
+                if previous.producer != producer { removeSession(key) }
+            } else if browserSequences.count >= 48 {
                 return BrowserReply()
             }
+            browserSequences[key] = BrowserSequence(value: sequence, producer: producer, received: now)
+        } else if source == .safari {
+            return BrowserReply()
+        }
+        if let receipt = packet.report.receipt, let sent = browserReceipts[key],
+           sent.instruction.request == receipt.request, sent.instruction.id == receipt.id {
+            browserReceipts.removeValue(forKey: key)
+            if !receipt.applied, sent.instruction.action == .seek,
+               pendingSeek?.session == key, pendingSeek?.trackID == receipt.id.uuidString {
+                pendingSeek = nil
+            }
+        }
+        if let browser = packet.report.media {
+            if sessions[key] == nil && sessions.keys.filter({ $0.source.browser }).count >= 24 { return BrowserReply() }
             recordBrowser(browser, key: key, at: now)
         } else {
             removeSession(key)
         }
         publishSelection()
-        let trackID = sessions[key]?.track.id
+        guard key == selectedSession, live, let trackID = sessions[key]?.track.id else { return BrowserReply() }
+        if let sent = browserReceipts[key], now.timeIntervalSince(sent.time) <= 3 { return BrowserReply() }
         var commands = (browserCommands[key] ?? []).filter {
-            $0.instruction.id.uuidString == trackID && now.timeIntervalSince($0.time) <= 3
+            $0.instruction.id.uuidString == trackID && (0...3).contains(now.timeIntervalSince($0.time))
         }
-        let command = commands.isEmpty ? nil : commands.removeFirst().instruction
+        let next = commands.isEmpty ? nil : commands.removeFirst()
         browserCommands[key] = commands.isEmpty ? nil : commands
-        if let command { return BrowserReply(command: command) }
-        guard let focus = browserFocus.removeValue(forKey: key), key == selectedSession,
-              trackID == focus.instruction.id.uuidString, now.timeIntervalSince(focus.time) <= 3 else { return BrowserReply() }
-        return BrowserReply(command: focus.instruction)
+        let focus = next == nil ? browserFocus.removeValue(forKey: key) : nil
+        guard let queued = next ?? focus, trackID == queued.instruction.id.uuidString,
+              (0...3).contains(now.timeIntervalSince(queued.time)) else { return BrowserReply() }
+        var command = queued.instruction
+        if packet.report.sequence != nil {
+            command.request = UUID()
+            browserReceipts[key] = (command, now)
+        }
+        return BrowserReply(command: command)
     }
 
-    private func purgeBrowserSessions(at now: Date = .now) {
+    private func purgeBrowserSessions(at now: Date) {
+        browserSequences = browserSequences.filter { now.timeIntervalSince($0.value.received) <= 20 }
         for (key, value) in sessions where key.source.browser {
-            let enabled = key.source == .safari ? safariEnabled : bridgeEnabled
             let age = now.timeIntervalSince(value.updatedAt)
-            if !enabled || (key.source.extensionBrowser && age > 10) {
+            if !browserEnabled(key.source) || age > 10 {
                 removeSession(key)
-            } else if key.source.extensionBrowser && age > 5 {
+            } else if age > 5 {
                 interrupt(key, at: now, reason: "missed browser heartbeat")
             }
         }
@@ -578,49 +636,6 @@ final class MediaStore: ObservableObject {
             session.activityAt = previous.activityAt
         }
         sessions[key] = session
-    }
-
-    private func refreshSafari() {
-        let key = SessionKey.desktop(.safari)
-        guard safariEnabled else { return }
-        guard running(.safari) else {
-            if selectedSession == key { lastSourceClosed = .safari }
-            removeSession(key)
-            safariConsentRequested = false
-            if safariStatus != .notRunning { reportSafari(.init(status: .notRunning)) }
-            return
-        }
-        guard !safariProbing, safariConsentRequested || (safariStatus != .readerMissing && .now >= safariRetryAfter) else { return }
-        let requestConsent = safariConsentRequested
-        safariConsentRequested = false
-        safariProbing = true
-        let configuration = safariConfiguration
-        let preferred = sessions[key].flatMap { UUID(uuidString: $0.track.id) }
-        safariQueue.async { [weak self, safariProbe] in
-            let result = safariProbe(preferred, requestConsent)
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.safariProbing = false
-                guard self.detectionEnabled, self.safariEnabled else { return }
-                guard configuration == self.safariConfiguration else { self.refreshSafari(); return }
-                guard self.running(.safari) else { self.refresh(); return }
-                self.reportSafari(result, explicit: requestConsent)
-                self.safariRetryAfter = result.status.shouldBackOff ? .now.addingTimeInterval(10) : .distantPast
-                if let media = result.media { self.recordBrowser(media, key: key, at: self.clock()) }
-                else if result.status.isTransient { self.interrupt(key, at: self.clock(), reason: result.status.rawValue) }
-                else { self.removeSession(key) }
-                self.publishSelection()
-                if self.safariConsentRequested { self.refreshSafari() }
-            }
-        }
-    }
-
-    private func reportSafari(_ result: SafariMedia.Result, explicit: Bool = false) {
-        if safariStatus != result.status { safariStatus = result.status }
-        let diagnostic = result.diagnostic
-        guard explicit || safariDiagnostic != diagnostic else { return }
-        if safariDiagnostic != diagnostic { safariDiagnostic = diagnostic }
-        SafariMedia.logger.notice("Safari probe: \(diagnostic, privacy: .public)")
     }
 
     func elapsedPosition() -> Double {
@@ -638,7 +653,13 @@ final class MediaStore: ObservableObject {
     func send(_ command: MediaCommand) -> Bool {
         guard supports(command) else { return false }
         if source.browser {
-            return sendBrowser(.toggle, position: nil)
+            let action: BrowserInstruction.Action
+            switch command {
+            case .toggle: action = .toggle
+            case .previous: action = .previous
+            case .next: action = .next
+            }
+            return sendBrowser(action, position: nil)
         }
         return sendAction(command.rawValue)
     }
@@ -673,35 +694,22 @@ final class MediaStore: ObservableObject {
     private func sendBrowser(_ action: BrowserInstruction.Action, position: Double?) -> Bool {
         guard let selectedSession, let track, let id = UUID(uuidString: track.id) else { return false }
         let instruction = BrowserInstruction(id: id, action: action, position: position)
-        if selectedSession.source == .safari {
-            guard safariEnabled else { return false }
-            let configuration = safariConfiguration
-            safariQueue.async { [weak self, safariSend] in
-                let result = safariSend(instruction)
-                DispatchQueue.main.async {
-                    guard let self, self.detectionEnabled, self.safariEnabled, self.safariConfiguration == configuration else { return }
-                    if result.status != .ready { self.reportSafari(result) }
-                    if result.status.shouldBackOff { self.safariRetryAfter = .now.addingTimeInterval(10) }
-                    self.refresh()
-                }
+        guard browserEnabled(selectedSession.source) else { return false }
+        let queued = (instruction: instruction, time: Date.now)
+        if action == .focus {
+            browserFocus[selectedSession] = queued
+        } else {
+            var commands = (browserCommands[selectedSession] ?? []).filter {
+                $0.instruction.id == id && queued.time.timeIntervalSince($0.time) <= 3
             }
-        } else if bridgeEnabled {
-            let queued = (instruction: instruction, time: Date.now)
-            if action == .focus {
-                browserFocus[selectedSession] = queued
+            if action == .seek, commands.last?.instruction.action == .seek {
+                commands[commands.count - 1] = queued
             } else {
-                var commands = (browserCommands[selectedSession] ?? []).filter {
-                    $0.instruction.id == id && queued.time.timeIntervalSince($0.time) <= 3
-                }
-                if action == .seek, commands.last?.instruction.action == .seek {
-                    commands[commands.count - 1] = queued
-                } else {
-                    guard commands.count < 6 else { return false }
-                    commands.append(queued)
-                }
-                browserCommands[selectedSession] = commands
+                guard commands.count < 6 else { return false }
+                commands.append(queued)
             }
-        } else { return false }
+            browserCommands[selectedSession] = commands
+        }
         return true
     }
 
@@ -837,6 +845,7 @@ final class MediaStore: ObservableObject {
         stoppedSince.removeValue(forKey: key)
         browserCommands.removeValue(forKey: key)
         browserFocus.removeValue(forKey: key)
+        browserReceipts.removeValue(forKey: key)
     }
 
     private func interrupt(_ key: SessionKey, at time: Date, reason: String) {
@@ -847,6 +856,7 @@ final class MediaStore: ObservableObject {
         interruptions[key] = Interruption(since: time, elapsed: elapsed)
         browserCommands.removeValue(forKey: key)
         browserFocus.removeValue(forKey: key)
+        browserReceipts.removeValue(forKey: key)
         pendingCommands.removeAll { $0.source == key.source }
         Self.logger.notice("\(key.source.rawValue, privacy: .public) reconnecting: \(reason, privacy: .public)")
         scheduleRecovery()
@@ -927,6 +937,11 @@ final class MediaStore: ObservableObject {
         if error != message { error = message }
         guard let selected, let session = sessions[selected] else {
             if pendingSeek != nil { pendingSeek = nil }
+            if let previous = selectedSession {
+                browserCommands.removeValue(forKey: previous)
+                browserFocus.removeValue(forKey: previous)
+                browserReceipts.removeValue(forKey: previous)
+            }
             selectedSession = nil
             if playback.track != nil {
                 playbackRevision &+= 1
@@ -946,6 +961,11 @@ final class MediaStore: ObservableObject {
         let interruption = interruptions[selected]
         let changed = selectedSession != selected || track?.id != session.track.id
         let connectionChanged = isReconnecting != (interruption != nil)
+        if let previous = selectedSession, previous != selected || changed {
+            browserCommands.removeValue(forKey: previous)
+            browserFocus.removeValue(forKey: previous)
+            browserReceipts.removeValue(forKey: previous)
+        }
         selectedSession = selected
         lastSourceClosed = nil
         if changed || connectionChanged {
@@ -969,7 +989,7 @@ final class MediaStore: ObservableObject {
         if changedPlayback { NotchPerformance.signpost.emitEvent("Playback state published") }
         if interruption == nil {
             if !source.browser { remember(session.track, from: source) }
-            loadArtwork(for: selected, id: session.track.id, address: session.artworkURL)
+            loadArtwork(for: selected, id: session.track.id, address: session.artworkURL, browserArtwork: session.browserArtwork)
         }
     }
 
@@ -989,7 +1009,7 @@ final class MediaStore: ObservableObject {
         defaults.removeObject(forKey: "Media.history")
     }
 
-    private func loadArtwork(for session: SessionKey, id: String, address: String) {
+    private func loadArtwork(for session: SessionKey, id: String, address: String, browserArtwork: Data?) {
         let source = session.source
         let key = "\(source.bundleID)/\(id)/\(address)"
         guard artworkRequest?.key != key else { return }
@@ -1020,18 +1040,9 @@ final class MediaStore: ObservableObject {
         case .vlc:
             apply(nil, false)
         case .safari, .chrome, .edge, .firefox:
-            guard let url = URL(string: address), !address.isEmpty else {
-                apply(nil, false)
-                return
+            DispatchQueue.global(qos: .utility).async {
+                apply(browserArtwork.flatMap(Self.thumbnail(from:)), false)
             }
-            artworkDownload = BrowserArtwork.session.dataTask(with: url) { data, response, _ in
-                let image = data.flatMap { data -> CGImage? in
-                    guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 2_000_000 else { return nil }
-                    return Self.thumbnail(from: data)
-                }
-                apply(image, false)
-            }
-            artworkDownload?.resume()
         case .spotify:
             guard let url = URL(string: address), url.scheme == "https",
                   let host = url.host()?.lowercased(), host.hasSuffix(".scdn.co") || host.hasSuffix(".spotifycdn.com")

@@ -11,7 +11,6 @@ struct SettingsPermissions: View {
     @ObservedObject var media: MediaStore
     var showMedia: () -> Void
     @AppStorage("Notch.browserMedia") private var browserMedia = false
-    @AppStorage("Notch.safariMedia") private var safariMedia = false
     @State private var notifications = "Checking…"
     @State private var automation: [MediaSource: String] = [:]
     @State private var revision = 0
@@ -34,13 +33,13 @@ struct SettingsPermissions: View {
                 systemLink("Open Notification Settings", path: "com.apple.Notifications-Settings.extension")
             }
             Section("Automation & Browsers") {
-                Text("Automation reads and controls supported desktop players and enables the optional Safari YouTube connection.")
+                Text("Automation reads and controls supported desktop players. Browser extensions have their own website permissions.")
                     .font(.callout).foregroundStyle(.secondary)
-                ForEach(MediaSource.allCases.filter { !$0.extensionBrowser }) { source in
+                ForEach(MediaSource.allCases.filter { !$0.browser }) { source in
                     LabeledContent(source.rawValue, value: automation[source] ?? "Checking…")
                 }
                 LabeledContent("Browser extension bridge", value: browserMedia ? "Enabled in Dynamic Notch" : "Off")
-                LabeledContent("Safari connection", value: safariMedia ? "Enabled in Dynamic Notch" : "Off")
+                LabeledContent("Safari connection", value: media.safariMessage)
                 Text("The browser controls which tabs can share playback with the extension. Review access in the browser’s extension settings.")
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Retry Media Automation") { media.retryAutomation(); revision += 1 }
@@ -83,7 +82,7 @@ struct SettingsPermissions: View {
         } else { notifications = "Requires packaged app" }
 
         let result = await Task.detached(priority: .utility) {
-            Dictionary(uniqueKeysWithValues: MediaSource.allCases.filter { !$0.extensionBrowser }.map { source in
+            Dictionary(uniqueKeysWithValues: MediaSource.allCases.filter { !$0.browser }.map { source in
                 (source, Self.automationStatus(source))
             })
         }.value

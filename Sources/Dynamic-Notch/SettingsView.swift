@@ -54,7 +54,7 @@ struct NotchSettings: View {
     @AppStorage("Notch.focusHaptics") private var focusHaptics = false
     @AppStorage("Notch.playbackGlance") private var playbackGlance = true
     @AppStorage("Notch.browserMedia") private var browserMedia = false
-    @AppStorage("Notch.safariMedia") private var safariMedia = false
+    @AppStorage("Notch.safariWebMedia") private var safariMedia = false
     @AppStorage("Notch.mediaEnabled") private var detectsMedia = true
     @AppStorage("Notch.mediaArtwork") private var mediaArtwork = true
     @AppStorage("Notch.compactMediaArtwork") private var compactMediaArtwork: Bool?
@@ -418,19 +418,19 @@ struct NotchSettings: View {
                     Button("Set Up Edge…") { installBrowser(.edge) }
                     Button("Set Up Firefox…") { installBrowser(.firefox) }
                 }
-                note("Chrome and Edge: open Extensions, turn on Developer mode, then use Load unpacked to select the folder revealed by setup.")
-                note("Firefox: open about:debugging, choose This Firefox, then Load Temporary Add-on and select manifest.json. Repeat after restarting Firefox. Refresh the media tab after setup.")
+                note("Install the Dynamic Notch Browser Media add-on from your browser’s extension store, then use its setup button here. Allow website access only for YouTube or YouTube Music.")
                 if let browserSetup { note(browserSetup) }
             }
             Section("Safari") {
                 Toggle("Read YouTube playback in Safari", isOn: $safariMedia)
                     .onChange(of: safariMedia) { _, _ in media.reloadConfiguration() }
-                note("In Safari → Settings → Advanced, enable Show features for web developers. In the Developer pane or Develop menu, enable Allow JavaScript from Apple Events. Then check the connection here to request Automation access.")
-                note("Safari’s JavaScript setting applies to all apps you approve for Safari Automation. Dynamic Notch reads media only from supported YouTube sites.")
-                if safariMedia {
-                    Button("Check Safari Connection", action: media.checkSafariConnection)
-                    if let message = media.safariMessage { note(message) }
+                    .disabled(!media.safariAvailable)
+                if media.safariAvailable {
+                    Button("Open Safari Extension Settings…", action: media.openSafariExtensionSettings)
+                    note("Enable Dynamic Notch Browser Media in Safari, then allow access on YouTube or YouTube Music.")
                 }
+                note(media.safariMessage)
+                if let issue = media.safariSetupIssue { note(issue) }
             }
             Section("Media Diagnostics") { mediaStatus }
         }
@@ -666,10 +666,12 @@ struct NotchSettings: View {
         do {
             try BrowserInstall.install(for: source)
             browserMedia = true
-            if let folder = BrowserInstall.extensionFolder(for: source) {
-                NSWorkspace.shared.activateFileViewerSelecting([folder])
+            if let listing = BrowserInstall.storeURL(for: source) {
+                NSWorkspace.shared.open(listing)
             }
-            browserSetup = "\(source.rawValue) bridge installed. Load the extension to finish connecting playback."
+            browserSetup = BrowserInstall.storeURL(for: source) == nil
+                ? "\(source.rawValue) bridge installed. A verified store listing is unavailable in this build. Already authorized extensions can continue to connect."
+                : "\(source.rawValue) bridge installed. Finish setup in the browser and reload the media tab."
         } catch {
             browserSetup = "Could not set up \(source.rawValue). Open the packaged app and try again."
         }

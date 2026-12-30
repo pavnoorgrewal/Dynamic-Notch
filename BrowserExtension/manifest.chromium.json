@@ -24,5 +24,10 @@
   "background": {
     "service_worker": "background.js"
   },
-  "incognito": "not_allowed"
+  "incognito": "not_allowed",
+  "host_permissions": [
+    "https://www.youtube.com/*",
+    "https://youtube.com/*",
+    "https://music.youtube.com/*"
+  ]
 }

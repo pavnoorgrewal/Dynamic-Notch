@@ -28,7 +28,18 @@
   "browser_specific_settings": {
     "gecko": {
       "id": "browser-media@dynamicnotch.local",
-      "strict_min_version": "115.0"
+      "strict_min_version": "115.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
     }
-  }
+  },
+  "host_permissions": [
+    "https://www.youtube.com/*",
+    "https://youtube.com/*",
+    "https://music.youtube.com/*"
+  ],
+  "incognito": "not_allowed"
 }

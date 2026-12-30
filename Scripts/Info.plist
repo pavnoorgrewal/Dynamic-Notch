@@ -14,7 +14,7 @@
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrefersDisplaySafeAreaCompatibilityMode</key><false/>
-    <key>NSAppleEventsUsageDescription</key><string>Dynamic Notch uses Automation to show and control playback in supported desktop players and, if enabled, in YouTube tabs in Safari.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Dynamic Notch uses Automation to show and control playback in supported desktop players.</string>
     <key>NSCalendarsFullAccessUsageDescription</key><string>Dynamic Notch shows your calendar events and saves events you create in Agenda.</string>
     <key>NSRemindersFullAccessUsageDescription</key><string>Dynamic Notch shows your reminder lists and saves changes you make in the Reminders widget.</string>
     <key>NSCameraUsageDescription</key><string>Dynamic Notch uses your camera for an on-screen mirror when you start a preview.</string>

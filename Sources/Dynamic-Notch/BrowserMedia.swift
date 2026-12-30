@@ -1,58 +1,9 @@
 import Foundation
 import Darwin
 
-struct BrowserPlayback: Codable, Equatable {
-    let id: UUID
-    let title: String
-    let artist: String
-    let album: String
-    let artwork: String?
-    let playing: Bool
-    let position: Double
-    let duration: Double?
-    let rate: Double
-    let seek: Bool
-
-    var valid: Bool {
-        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        [title, artist, album].allSatisfy { $0.utf8.count <= 1024 } &&
-        (artwork?.utf8.count ?? 0) <= 1536 &&
-        position.isFinite && position >= 0 && rate.isFinite && (0...16).contains(rate) &&
-        (duration.map { $0.isFinite && $0 > 0 && $0 <= 864_000 } ?? true)
-    }
-
-    var thumbnail: URL? {
-        guard let artwork, let url = URL(string: artwork), url.scheme == "https",
-              url.user == nil, url.password == nil, url.port == nil, url.query == nil,
-              let host = url.host(), ["i.ytimg.com", "img.youtube.com"].contains(host),
-              url.path.hasPrefix("/vi/") || url.path.hasPrefix("/vi_webp/") else { return nil }
-        return url
-    }
-}
-
-struct BrowserInstruction: Codable, Equatable {
-    enum Action: String, Codable {
-        case toggle = "playpause"
-        case seek, focus
-    }
-
-    let id: UUID
-    let action: Action
-    let position: Double?
-}
-
-struct BrowserExchange: Codable {
-    let instance: UUID
-    let media: BrowserPlayback?
-}
-
 struct BrowserPacket: Codable {
     let source: MediaSource
     let report: BrowserExchange
-}
-
-struct BrowserReply: Codable {
-    var command: BrowserInstruction? = nil
 }
 
 enum BrowserWire {
@@ -221,7 +172,8 @@ final class BrowserSocket {
         if source == .firefox {
             guard origin.contains(BrowserInstall.firefoxID) else { return }
         } else {
-            guard let expected = BrowserInstall.chromiumID, origin.contains(where: { $0 == "chrome-extension://\(expected)/" || $0 == "chrome-extension://\(expected)" }) else { return }
+            guard let origin = origin.first, BrowserInstall.chromiumOrigins(for: source).contains(origin.hasSuffix("/") ? origin : origin + "/")
+            else { return }
         }
         while let data = BrowserWire.readFrame(STDIN_FILENO) {
             guard let report = try? JSONDecoder().decode(BrowserExchange.self, from: data), report.media?.valid ?? true else { return }
@@ -241,8 +193,43 @@ enum BrowserInstall {
         return value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func extensionFolder(for source: MediaSource) -> URL? {
-        resources?.appendingPathComponent(source == .firefox ? "Firefox" : "Chromium", isDirectory: true)
+    private static func storeID(for source: MediaSource) -> String? {
+        let key: String
+        switch source {
+        case .chrome: key = "DynamicNotchChromeStoreID"
+        case .edge: key = "DynamicNotchEdgeStoreID"
+        default: return nil
+        }
+        guard let id = Bundle.main.object(forInfoDictionaryKey: key) as? String, isChromiumID(id) else { return nil }
+        return id
+    }
+
+    private static func isChromiumID(_ id: String) -> Bool {
+        id.utf8.count == 32 && id.utf8.allSatisfy { (97...112).contains($0) }
+    }
+
+    static func chromiumOrigins(for source: MediaSource) -> [String] {
+        guard source == .chrome || source == .edge else { return [] }
+        let legacy = chromiumID.flatMap { isChromiumID($0) ? $0 : nil }
+        let store = storeID(for: source)
+        return [legacy, store].compactMap { $0 }.reduce(into: []) { origins, id in
+            let origin = "chrome-extension://\(id)/"
+            if !origins.contains(origin) { origins.append(origin) }
+        }
+    }
+
+    static func storeURL(for source: MediaSource) -> URL? {
+        switch source {
+        case .chrome:
+            return storeID(for: source).flatMap { URL(string: "https://chromewebstore.google.com/detail/\($0)") }
+        case .edge:
+            return storeID(for: source).flatMap { URL(string: "https://microsoftedge.microsoft.com/addons/detail/dynamic-notch-browser-media/\($0)") }
+        case .firefox:
+            guard let slug = Bundle.main.object(forInfoDictionaryKey: "DynamicNotchFirefoxListing") as? String,
+                  slug.range(of: #"\A[a-z0-9-]{1,80}\z"#, options: .regularExpression) != nil else { return nil }
+            return URL(string: "https://addons.mozilla.org/firefox/addon/\(slug)/")
+        default: return nil
+        }
     }
 
     private static func manifestFolder(for source: MediaSource) -> URL? {
@@ -262,38 +249,20 @@ enum BrowserInstall {
     }
 
     static func install(for source: MediaSource) throws {
-        guard let resources, let folder = manifestFolder(for: source), let manifest = manifestURL(for: source),
-              let chromiumID else { throw CocoaError(.fileNoSuchFile) }
+        guard let resources, let folder = manifestFolder(for: source), let manifest = manifestURL(for: source)
+        else { throw CocoaError(.fileNoSuchFile) }
         let launcher = resources.appendingPathComponent("host-" + source.bundleID)
         guard FileManager.default.isExecutableFile(atPath: launcher.path) else { throw CocoaError(.fileNoSuchFile) }
         var fields: [String: Any] = ["name": hostName, "description": "Dynamic Notch Browser Media",
                                      "type": "stdio", "path": launcher.path]
         if source == .firefox { fields["allowed_extensions"] = [firefoxID] }
-        else { fields["allowed_origins"] = ["chrome-extension://\(chromiumID)/"] }
+        else {
+            let origins = chromiumOrigins(for: source)
+            guard !origins.isEmpty else { throw CocoaError(.fileNoSuchFile) }
+            fields["allowed_origins"] = origins
+        }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let data = try JSONSerialization.data(withJSONObject: fields, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: manifest, options: .atomic)
-    }
-}
-
-final class BrowserArtwork: NSObject, URLSessionTaskDelegate {
-    static let session: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpShouldSetCookies = false
-        configuration.httpCookieStorage = nil
-        configuration.urlCredentialStorage = nil
-        configuration.timeoutIntervalForResource = 5
-        return URLSession(configuration: configuration, delegate: BrowserArtwork(), delegateQueue: nil)
-    }()
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        completionHandler(challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
-                          ? .performDefaultHandling : .cancelAuthenticationChallenge, nil)
     }
 }

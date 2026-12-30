@@ -1,118 +1,149 @@
-/* Shared media-only reader for the extension and Safari. */
+/* Shared media-only reader. Each instance lives in the browser's isolated content-script world. */
 (() => {
-  const key = Symbol.for("local.cove.notch.media.v1");
+  const hosts = new Set(["www.youtube.com", "youtube.com", "music.youtube.com"]);
+  let session;
+  let previous;
+  const loadGeneration = new WeakMap();
+
+  document.addEventListener("loadedmetadata", ({ target }) => {
+    if (target.matches?.("video, audio")) {
+      loadGeneration.set(target, (loadGeneration.get(target) ?? 0) + 1);
+    }
+  }, true);
 
   function videoID() {
-    if (location.protocol !== "https:" ||
-        !["www.youtube.com", "youtube.com", "music.youtube.com"].includes(location.hostname)) return null;
+    if (location.protocol !== "https:" || !hosts.has(location.hostname) || location.port) return null;
     const url = new URL(location.href);
     let video = url.pathname === "/watch" ? url.searchParams.get("v") :
       url.pathname.match(/^\/(shorts|live|embed)\/([^/]+)/)?.[2];
-    if (!video && location.hostname === "music.youtube.com") {
+    if (location.hostname === "music.youtube.com") {
       const link = document.querySelector("ytmusic-player-bar a.title[href], ytmusic-player-bar .title a[href]");
       if (link) {
         const track = new URL(link.href, location.origin);
-        if (track.origin === location.origin && track.pathname === "/watch") video = track.searchParams.get("v");
+        if (track.origin === location.origin && track.pathname === "/watch") video = track.searchParams.get("v") ?? video;
       }
     }
     return /^[A-Za-z0-9_-]{11}$/.test(video || "") ? video : null;
-  }
-
-  function sessionID() {
-    if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
-    const bytes = crypto.getRandomValues(new Uint8Array(16));
-    bytes[6] = (bytes[6] & 15) | 64;
-    bytes[8] = (bytes[8] & 63) | 128;
-    const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
-    return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
-  }
-
-  function current() {
-    const video = videoID();
-    if (!video || document.querySelector(".html5-video-player.ad-showing")) return null;
-    const previous = globalThis[key];
-    const elements = [...document.querySelectorAll("video, audio")].filter(
-      item => !item.ended && item.readyState >= 1 &&
-        (!item.paused || item.currentTime > 0 || (previous?.video === video && previous.element === item))
-    );
-    const element = elements.find(item => !item.paused) ?? elements[0];
-    if (!element) return null;
-    if (globalThis[key]?.video !== video || globalThis[key]?.element !== element) {
-      globalThis[key] = { video, element, id: sessionID() };
-    }
-    return globalThis[key];
   }
 
   function text(value) {
     return typeof value === "string" ? value.trim().slice(0, 240) : "";
   }
 
-  function thumbnail(video, artwork) {
-    const candidates = [document.querySelector('meta[property="og:image"]')?.content,
-      ...(artwork ?? []).map(item => item.src).reverse()];
-    for (const candidate of candidates) {
-      try {
-        const url = new URL(candidate);
-        if (url.protocol === "https:" && !url.port && !url.username && !url.password &&
-            ["i.ytimg.com", "img.youtube.com"].includes(url.hostname) && url.pathname.split("/").includes(video)) {
-          return url.origin + url.pathname;
-        }
-      } catch { /* Artwork is optional. */ }
+  function playerTitle() {
+    const selector = location.hostname === "music.youtube.com" ? "ytmusic-player-bar .title" :
+      "ytd-watch-metadata h1, ytd-reel-video-renderer[is-active] h2";
+    return text(document.querySelector(selector)?.textContent);
+  }
+
+  function metadataIdentity(value) {
+    return JSON.stringify([text(value?.title), text(value?.artist), text(value?.album)]);
+  }
+
+  function current() {
+    const video = videoID();
+    if (!video || document.querySelector(".html5-video-player.ad-showing")) return null;
+    const elements = [...document.querySelectorAll("video, audio")].filter(item =>
+      !item.ended && item.readyState >= 1 &&
+      (!item.paused || item.currentTime > 0 || (session?.video === video && session.element === item))
+    );
+    const element = elements.find(item => !item.paused) ?? elements[0];
+    if (!element) return null;
+    const resource = element.currentSrc;
+    const load = loadGeneration.get(element) ?? 0;
+    const heading = playerTitle();
+    if (!session || session.video !== video || session.element !== element ||
+        (session.resource && resource && session.resource !== resource)) {
+      if (session && session.video !== video && session.element === element &&
+          session.resource === resource && session.load === load) return null;
+      if (session?.video !== video) previous = session;
+      session = { video, element, resource, load, id: crypto.randomUUID(), lastTitle: "", metadata: null };
     }
-    return null;
+    if (heading && previous?.video !== video && heading === previous?.lastTitle) {
+      const raw = navigator.mediaSession?.metadata;
+      if (text(raw?.title) !== heading || metadataIdentity(raw) === previous.metadata) return null;
+    }
+    session.load = load;
+    return session;
+  }
+
+  function transportButton(action) {
+    const music = location.hostname === "music.youtube.com";
+    const button = document.querySelector(music
+      ? `ytmusic-player-bar .${action}-button`
+      : `.html5-video-player .ytp-${action}-button`);
+    return button && !button.disabled && !button.hidden && button.getAttribute("aria-disabled") !== "true" &&
+      button.getClientRects().length > 0 ? button : null;
+  }
+
+  function artwork(metadata) {
+    // Reuse small inline image data only. Do not request browser or native network access for covers.
+    return (metadata?.artwork ?? []).map(item => item.src).find(src =>
+      typeof src === "string" && src.length <= 8192 &&
+      /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(src)
+    ) ?? null;
   }
 
   function read() {
-    const session = current();
-    if (!session) return null;
-    const { video, element, id } = session;
-    const metadata = navigator.mediaSession?.metadata;
-    const pageTitle = location.hostname === "music.youtube.com"
-      ? document.querySelector("ytmusic-player-bar .title")?.textContent
-      : document.querySelector("ytd-watch-metadata h1, ytd-reel-video-renderer[is-active] h2")?.textContent;
-    const title = text(pageTitle) || text(metadata?.title) || text(document.title.replace(/\s*[-–]\s*YouTube(?: Music)?$/i, ""));
-    if (!title || /^YouTube(?: Music)?$/i.test(title)) return null;
-    const artist = text(metadata?.artist) || text(document.querySelector(
+    const active = current();
+    if (!active) return null;
+    const { video, element, id } = active;
+    const raw = navigator.mediaSession?.metadata;
+    const heading = playerTitle();
+    const fallback = text(document.title.replace(/\s*[-–]\s*YouTube(?: Music)?$/i, ""));
+    const confirmed = heading || (/^YouTube(?: Music)?$/i.test(fallback) ? "" : fallback);
+    // Metadata can lag a single-page navigation, even after the visible title has updated.
+    const identity = metadataIdentity(raw);
+    const metadata = raw?.title && text(raw.title) === confirmed && identity !== previous?.metadata ? raw : null;
+    const title = confirmed || (!previous && text(raw?.title));
+    if (!title || title === previous?.lastTitle && !heading) return null;
+    active.lastTitle = title;
+    active.metadata = identity;
+    const artist = text(metadata?.artist) || (!previous ? text(document.querySelector(
       "#owner ytd-channel-name a, ytd-watch-metadata #channel-name a, ytmusic-player-bar .byline a"
-    )?.textContent);
+    )?.textContent) : "");
     const duration = Number.isFinite(element.duration) && element.duration > 0 ? element.duration : null;
     return {
-      id, title, artist, album: text(metadata?.album), artwork: thumbnail(video, metadata?.artwork),
+      id, title, artist, album: text(metadata?.album), artwork: artwork(metadata),
       playing: !element.paused, position: element.currentTime, duration, rate: element.playbackRate,
-      seek: duration !== null && element.seekable.length > 0
+      seek: duration !== null && element.seekable.length > 0,
+      previous: Boolean(transportButton("previous") ?? transportButton("prev")),
+      next: Boolean(transportButton("next"))
     };
   }
 
-  function command(value) {
-    const session = current();
-    if (!session || session.id !== value?.id?.toLowerCase()) return false;
-    if (value.action === "focus") return true;
-    const { element } = session;
-    if (value.action === "playpause") {
-      if (element.paused) element.play().catch(() => {});
-      else element.pause();
-      return true;
-    }
-    if (value.action === "seek" && Number.isFinite(value.position)) {
+  async function command(value) {
+    const active = current();
+    if (!active || active.id !== value?.id?.toLowerCase() || read()?.id !== active.id) return false;
+    const { element } = active;
+    switch (value.action) {
+    case "focus": return true;
+    case "playpause":
+      try {
+        if (element.paused) await element.play();
+        else element.pause();
+        return current()?.id === active.id;
+      } catch { return false; }
+    case "seek":
+      if (!Number.isFinite(value.position)) return false;
       for (let index = 0; index < element.seekable.length; index++) {
         if (value.position >= element.seekable.start(index) && value.position <= element.seekable.end(index)) {
           element.currentTime = value.position;
           return true;
         }
       }
+      return false;
+    case "previous":
+    case "next": {
+      const button = value.action === "previous" ? transportButton("previous") ?? transportButton("prev") :
+        transportButton("next");
+      if (!button) return false;
+      button.click();
+      return true;
     }
-    return false;
+    default: return false;
+    }
   }
 
-  function inspect() {
-    try {
-      if (!videoID()) return { status: "unsupportedPage" };
-      const media = read();
-      return media ? { status: "ready", media } : { status: "idle" };
-    } catch {
-      return { status: "pageError" };
-    }
-  }
-
-  globalThis.DynamicNotchMedia = Object.freeze({ read, command, inspect });
+  globalThis.DynamicNotchMedia = Object.freeze({ read, command });
 })();

@@ -34,8 +34,8 @@ See artwork, title, and artist with playback controls, a seek bar, and elapsed t
 | Source | Setup |
 | --- | --- |
 | **Apple Music, Spotify, VLC** | Open the desktop player. Allow macOS Automation access when prompted. |
-| **Chrome, Edge, Firefox** | In **Settings → Now Playing**, enable the browser extension bridge and run the setup action for your browser. Load the bundled extension to connect YouTube and YouTube Music. Reload an existing extension after an app update so tab navigation uses the current version. |
-| **Safari** | In **Settings → Now Playing**, opt in to YouTube and YouTube Music detection. It requires Safari Automation permission and Safari’s **Allow JavaScript from Apple Events** setting. |
+| **Chrome, Edge, Firefox** | In **Settings → Now Playing**, choose your browser’s setup action to register its local host. Install or update the add-on through the browser’s signed distribution channel and allow website access to YouTube or YouTube Music. Existing authorized add-ons retain their identifiers. |
+| **Safari** | A signed build with the Safari App Group enables **Read YouTube playback in Safari** in **Settings → Now Playing**. Enable **Dynamic Notch Browser Media** in Safari’s Extensions settings and allow the YouTube sites you want to use. Safari’s **Allow JavaScript from Apple Events** can stay off. |
 
 ### Calendar and timers
 
@@ -80,7 +80,7 @@ Developer ID builds should continue using the same bundle identifier, Developer 
 
 ## Privacy and permissions
 
-Clipboard history, notes, and Drop Box references are stored locally. Clipboard capture skips recognized concealed items and can exclude selected apps. The Chrome, Edge, and Firefox bridge passes playback reports through a user-owned local socket. Browser sessions are excluded from Recent Tracks.
+Clipboard history, notes, and Drop Box references are stored locally. Clipboard capture skips recognized concealed items and can exclude selected apps. Chrome, Edge, and Firefox use a user-owned local socket. Safari uses its native extension and a short-lived App Group mailbox. Browser sessions are excluded from Recent Tracks. Dynamic Notch uses inline artwork when the current track supplies it and otherwise shows a placeholder.
 
 Calendar, Reminders, Camera, Automation, and other macOS permissions apply to the features that use them. Camera starts when you open its preview and stops when you leave. Weather uses Open-Meteo for forecasts. Location lookup starts when you choose **Use current location**. [Open-Meteo](https://open-meteo.com/)
 
@@ -89,6 +89,8 @@ Calendar, Reminders, Camera, Automation, and other macOS permissions apply to th
 | Directory | Contents |
 | --- | --- |
 | [Sources/Dynamic-Notch](Sources/Dynamic-Notch) | Native panel, widget views, animation, settings, and app state |
-| [BrowserExtension](BrowserExtension) | Chromium and Firefox integration, shared YouTube reader, and native host launcher |
+| [BrowserExtension](BrowserExtension) | Shared browser media reader, native messaging and Chrome, Edge, and Firefox manifests |
+| [SafariExtension](SafariExtension) | Safari Web Extension packaging and native handler |
+| [Browser media setup](Docs/Browser%20Media%20Setup.md) | Browser authorization, signing and verification |
 | [Tests/Dynamic-NotchTests](Tests/Dynamic-NotchTests) | Geometry, navigation, playback, Calendar, Weather, Settings, and other regression tests |
 | [Scripts](Scripts) | Build, app icon, and optional Developer ID signing and notarization |
