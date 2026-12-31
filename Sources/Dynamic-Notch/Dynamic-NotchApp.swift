@@ -710,10 +710,10 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         submenu.addItem(sync)
         submenu.addItem(.separator())
 
-        for preset in DynamicWeatherPreset.allCases {
-            let entry = item(preset.rawValue, #selector(selectDynamicWeatherPreset(_:)))
-            entry.representedObject = preset.rawValue
-            entry.state = state.dynamicWeather.activePreset == preset ? .on : .off
+        for kind in DynamicWeatherKind.allCases {
+            let entry = item(kind.rawValue, #selector(selectDynamicWeatherKind(_:)))
+            entry.representedObject = kind.rawValue
+            entry.state = state.dynamicWeather.selectedManualKind == kind ? .on : .off
             submenu.addItem(entry)
         }
         submenu.addItem(.separator())
@@ -724,10 +724,10 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
 
     @objc private func turnOffDynamicWeather() { state.dynamicWeather.turnOff() }
     @objc private func toggleDynamicWeatherSync() { state.dynamicWeather.toggleSync() }
-    @objc private func selectDynamicWeatherPreset(_ sender: NSMenuItem) {
+    @objc private func selectDynamicWeatherKind(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
-              let preset = DynamicWeatherPreset(rawValue: raw) else { return }
-        state.dynamicWeather.apply(preset: preset)
+              let kind = DynamicWeatherKind(rawValue: raw) else { return }
+        state.dynamicWeather.select(kind: kind)
     }
     @objc private func openWeatherSettings() { showSettingsPage(.weather) }
 

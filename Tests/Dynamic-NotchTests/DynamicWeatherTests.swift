@@ -11,224 +11,134 @@ final class DynamicWeatherTests: XCTestCase {
         return defaults
     }
 
-    func testMixValidationClampingAndPresets() {
-        XCTAssertTrue(DynamicWeatherMix.zero.isEmpty)
-        XCTAssertTrue(DynamicWeatherMix.zero.isValid)
-        XCTAssertFalse(DynamicWeatherMix(rain: 1.4).isValid)
-        XCTAssertFalse(DynamicWeatherMix(snow: -0.1).isValid)
-        XCTAssertFalse(DynamicWeatherMix(leaves: .nan).isValid)
-
-        let clamped = DynamicWeatherMix(rain: 2.0, snow: -0.5, leaves: 0.7, fog: .infinity, sunlight: 0.3, wind: 0.8).clamped()
-        XCTAssertEqual(clamped.rain, 1.0)
-        XCTAssertEqual(clamped.snow, 0.0)
-        XCTAssertEqual(clamped.leaves, 0.7)
-        XCTAssertEqual(clamped.fog, 0.0)
-        XCTAssertEqual(clamped.sunlight, 0.3)
-        XCTAssertEqual(clamped.wind, 0.8)
-
-        for preset in DynamicWeatherPreset.allCases {
-            XCTAssertTrue(preset.mix.isValid)
-            XCTAssertFalse(preset.mix.isEmpty)
-        }
-        XCTAssertGreaterThan(DynamicWeatherPreset.rainyDay.mix.rain, 0.5)
-        XCTAssertGreaterThan(DynamicWeatherPreset.snowfall.mix.snow, 0.5)
-        XCTAssertGreaterThan(DynamicWeatherPreset.autumnBreeze.mix.leaves, 0.5)
-        XCTAssertGreaterThan(DynamicWeatherPreset.goldenHour.mix.sunlight, 0.5)
+    func testOnlyThreeWeatherKindsAndAccurateWeatherSync() {
+        XCTAssertEqual(DynamicWeatherKind.allCases, [.rainy, .snowy, .autumn])
+        XCTAssertEqual(DynamicWeatherKind.from(condition: WeatherCondition(code: 61, isDay: true)), .rainy)
+        XCTAssertEqual(DynamicWeatherKind.from(condition: WeatherCondition(code: 53, isDay: false)), .rainy)
+        XCTAssertEqual(DynamicWeatherKind.from(condition: WeatherCondition(code: 95, isDay: true)), .rainy)
+        XCTAssertEqual(DynamicWeatherKind.from(condition: WeatherCondition(code: 73, isDay: true)), .snowy)
+        XCTAssertNil(DynamicWeatherKind.from(condition: WeatherCondition(code: 0, isDay: true)))
+        XCTAssertNil(DynamicWeatherKind.from(condition: WeatherCondition(code: 3, isDay: true)))
     }
 
-    func testLocalWeatherMappingAndInvertMode() {
-        let sunny = DynamicWeatherMix.from(condition: WeatherCondition(code: 0, isDay: true))
-        XCTAssertGreaterThan(sunny.sunlight, 0.5)
-        XCTAssertEqual(sunny.rain, 0)
+    func testConfigurationValidationAndLegacyMixMigration() throws {
+        XCTAssertTrue(DynamicWeatherConfiguration().isValid)
+        XCTAssertTrue(DynamicWeatherConfiguration().pauseOnBattery)
+        XCTAssertFalse(DynamicWeatherConfiguration(intensity: 1.5).isValid)
+        XCTAssertFalse(DynamicWeatherConfiguration(intensity: -0.2).isValid)
+        XCTAssertFalse(DynamicWeatherConfiguration(intensity: .nan).isValid)
 
-        let sunnyInverted = DynamicWeatherMix.from(condition: WeatherCondition(code: 0, isDay: true), invert: true)
-        XCTAssertGreaterThan(sunnyInverted.rain, 0.5)
-        XCTAssertEqual(sunnyInverted.sunlight, 0)
+        let legacyAutumn = Data(#"{"enabled":true,"mix":{"rain":0.1,"snow":0.0,"leaves":0.78,"fog":0.0,"sunlight":0.28,"wind":0.52}}"#.utf8)
+        let decodedAutumn = try JSONDecoder().decode(DynamicWeatherConfiguration.self, from: legacyAutumn)
+        XCTAssertTrue(decodedAutumn.enabled)
+        XCTAssertEqual(decodedAutumn.kind, .autumn)
+        XCTAssertEqual(decodedAutumn.intensity, 0.78, accuracy: 0.001)
 
-        let rainy = DynamicWeatherMix.from(condition: WeatherCondition(code: 61, isDay: true))
-        XCTAssertGreaterThan(rainy.rain, 0.5)
-
-        let rainyInverted = DynamicWeatherMix.from(condition: WeatherCondition(code: 61, isDay: true), invert: true)
-        XCTAssertGreaterThan(rainyInverted.sunlight, 0.6)
-        XCTAssertEqual(rainyInverted.rain, 0)
-
-        let snowy = DynamicWeatherMix.from(condition: WeatherCondition(code: 73, isDay: true))
-        XCTAssertGreaterThan(snowy.snow, 0.6)
-
-        let foggy = DynamicWeatherMix.from(condition: WeatherCondition(code: 45, isDay: true))
-        XCTAssertGreaterThan(foggy.fog, 0.6)
-
-        let storm = DynamicWeatherMix.from(condition: WeatherCondition(code: 95, isDay: true))
-        XCTAssertEqual(storm.rain, 1.0)
-        XCTAssertGreaterThan(storm.wind, 0.7)
+        let legacySnow = Data(#"{"enabled":true,"mix":{"rain":0.1,"snow":0.72,"leaves":0.0}}"#.utf8)
+        let decodedSnow = try JSONDecoder().decode(DynamicWeatherConfiguration.self, from: legacySnow)
+        XCTAssertEqual(decodedSnow.kind, .snowy)
+        XCTAssertEqual(decodedSnow.intensity, 0.72, accuracy: 0.001)
     }
 
-    func testPerformanceBudgetsScaleDownOnBatteryAndLowPower() {
-        let ac = DynamicWeatherPerformance.automatic.resolvedBudget(onBattery: false, lowPowerMode: false)
-        let battery = DynamicWeatherPerformance.automatic.resolvedBudget(onBattery: true, lowPowerMode: false)
-        let lowPower = DynamicWeatherPerformance.automatic.resolvedBudget(onBattery: true, lowPowerMode: true)
-        XCTAssertEqual(ac.fps, 60)
-        XCTAssertLessThan(battery.fps, ac.fps)
-        XCTAssertLessThan(battery.particleScale, ac.particleScale)
-        XCTAssertLessThan(lowPower.fps, battery.fps)
-        XCTAssertLessThan(lowPower.particleScale, battery.particleScale)
-    }
-
-    func testSimulationSettlesRainSnowAndLeavesOnShelvesAndShedsWhenMoved() {
-        var sim = DynamicWeatherSimulation(seed: 42)
-        let size = CGSize(width: 1200, height: 800)
-        let shelf = WeatherWindowShelf(id: 1001, windowID: 10, minX: 200, maxX: 900, topY: 220, bottomY: 640, isFocused: true)
-
-        // Heavy combined rain, snow, and leaves so every edge interaction occurs deterministically.
-        let mix = DynamicWeatherMix(rain: 1.0, snow: 1.0, leaves: 1.0, fog: 0.3, sunlight: 0.4, wind: 0.3)
-        for _ in 0..<420 {
-            sim.step(
-                dt: 1.0 / 60.0,
-                mix: mix,
-                size: size,
-                visibleShelves: [shelf],
-                pointer: nil,
-                pointerVelocity: .zero,
-                settleOnWindows: true,
-                cursorInteraction: true,
-                nearCameraDepth: true,
-                particleScale: 1.0,
-                reduceMotion: false
+    func testEmitterCellsHaveZeroWindAndZeroBreezeAcrossAllKinds() {
+        let size = CGSize(width: 1440, height: 900)
+        for kind in DynamicWeatherKind.allCases {
+            let cells = DynamicWeatherEmitterBuilder.cells(
+                kind: kind, size: size, intensity: 0.75, densityScale: 1.0, nearCameraDepth: true
             )
+            XCTAssertFalse(cells.isEmpty)
+            for cell in cells {
+                XCTAssertNotNil(cell.contents)
+                XCTAssertEqual(cell.xAcceleration, 0, "Expected zero wind acceleration for \(kind)")
+                XCTAssertEqual(cell.emissionLongitude, -.pi / 2, accuracy: 0.001)
+                if kind == .rainy {
+                    XCTAssertEqual(cell.emissionRange, 0)
+                } else {
+                    XCTAssertLessThanOrEqual(cell.emissionRange, 0.12)
+                }
+            }
         }
+    }
 
-        XCTAssertEqual(sim.fade, 1.0, accuracy: 0.01)
-        XCTAssertFalse(sim.rainDrops.isEmpty)
-        XCTAssertFalse(sim.snowFlakes.isEmpty)
-        XCTAssertFalse(sim.fallingLeaves.isEmpty)
-        XCTAssertFalse(sim.dustMotes.isEmpty)
+    func testDensityScalesDownForBatteryAndEcoModes() {
+        let ac = DynamicWeatherPerformance.automatic.densityScale(onBattery: false, lowPowerMode: false)
+        let battery = DynamicWeatherPerformance.automatic.densityScale(onBattery: true, lowPowerMode: false)
+        let lowPower = DynamicWeatherPerformance.automatic.densityScale(onBattery: true, lowPowerMode: true)
+        let eco = DynamicWeatherPerformance.eco.densityScale(onBattery: false, lowPowerMode: false)
+        XCTAssertEqual(ac, 1.0)
+        XCTAssertLessThan(battery, ac)
+        XCTAssertLessThan(lowPower, battery)
+        XCTAssertLessThan(eco, ac)
+    }
 
-        let acc = sim.shelves[shelf.id]
-        XCTAssertNotNil(acc)
-        XCTAssertGreaterThan(acc?.wetLevel ?? 0, 0)
-        XCTAssertGreaterThan(acc?.snowHeights.max() ?? 0, 0.2)
-        XCTAssertLessThanOrEqual(acc?.snowHeights.max() ?? 0, DynamicWeatherSimulation.maxSnowHeight)
-        XCTAssertFalse(acc?.settledLeaves.isEmpty ?? true)
-
-        // Moving the window sheds snow puffs and releases settled leaves.
-        let movedShelf = WeatherWindowShelf(id: 1001, windowID: 10, minX: 260, maxX: 960, topY: 310, bottomY: 730, isFocused: true)
-        let leavesBeforeMove = sim.fallingLeaves.count
-        let settledBeforeMove = acc?.settledLeaves.count ?? 0
-        sim.step(
-            dt: 1.0 / 60.0,
-            mix: mix,
-            size: size,
-            visibleShelves: [movedShelf],
-            pointer: nil,
-            pointerVelocity: .zero,
-            settleOnWindows: true,
-            cursorInteraction: true,
-            nearCameraDepth: true,
-            particleScale: 1.0,
-            reduceMotion: false
-        )
-        XCTAssertTrue(sim.shelves[shelf.id]?.settledLeaves.isEmpty ?? true)
-        XCTAssertEqual(sim.shelves[shelf.id]?.snowHeights.max() ?? 0, 0)
-        XCTAssertGreaterThanOrEqual(sim.fallingLeaves.count, leavesBeforeMove + settledBeforeMove - 2)
-
-        // Turning weather off fades out smoothly and frees particle arrays.
-        for _ in 0..<80 {
-            sim.step(
-                dt: 1.0 / 60.0,
-                mix: .zero,
-                size: size,
-                visibleShelves: [],
-                pointer: nil,
-                pointerVelocity: .zero,
-                settleOnWindows: false,
-                cursorInteraction: false,
-                nearCameraDepth: false,
-                particleScale: 1.0,
-                reduceMotion: false
-            )
-        }
-        XCTAssertEqual(sim.fade, 0)
-        XCTAssertTrue(sim.rainDrops.isEmpty)
-        XCTAssertTrue(sim.snowFlakes.isEmpty)
-        XCTAssertTrue(sim.fallingLeaves.isEmpty)
-        XCTAssertTrue(sim.shelves.isEmpty)
+    func testSpritesRenderValidRetinaTextures() {
+        XCTAssertGreaterThan(DynamicWeatherSprites.rainMid.height, DynamicWeatherSprites.rainFar.height)
+        XCTAssertGreaterThan(DynamicWeatherSprites.rainNear.height, DynamicWeatherSprites.rainMid.height)
+        XCTAssertGreaterThan(DynamicWeatherSprites.snowNearBokeh.width, DynamicWeatherSprites.snowCrystal.width)
+        XCTAssertEqual(DynamicWeatherSprites.autumnLeaves.count, 6)
     }
 
     @MainActor
-    func testStorePersistencePresetsAndWeatherSync() async {
+    func testStorePersistenceSelectionAndSync() async {
         let defaults = makeDefaults()
         let weather = WeatherStore(defaults: defaults)
         let store = DynamicWeatherStore(defaults: defaults, weather: weather)
 
         XCTAssertFalse(store.configuration.enabled)
-        XCTAssertTrue(store.activeMix.isEmpty)
+        XCTAssertNil(store.activeKind)
 
-        store.apply(preset: .autumnBreeze)
+        store.select(kind: .autumn)
         XCTAssertTrue(store.isActive)
-        XCTAssertEqual(store.activePreset, .autumnBreeze)
+        XCTAssertEqual(store.selectedManualKind, .autumn)
 
-        // Persists across recreation.
         let reloaded = DynamicWeatherStore(defaults: defaults, weather: weather)
-        XCTAssertEqual(reloaded.activePreset, .autumnBreeze)
+        XCTAssertEqual(reloaded.selectedManualKind, .autumn)
 
-        // Sync follows local weather condition & invert mode.
-        let city = WeatherStore.City(id: 1, name: "Seattle", admin1: "WA", country: "US", latitude: 47.6, longitude: -122.3)
-        let rainSnapshot = WeatherStore.Snapshot(
-            current: .init(temperatureCelsius: 10, apparentCelsius: 8, weatherCode: 61, isDay: true),
-            highCelsius: 12, lowCelsius: 7, sunrise: nil, sunset: nil, hours: [], timeZone: .current, updatedAt: .now
+        store.toggle(kind: .autumn)
+        XCTAssertFalse(store.isActive)
+
+        let city = WeatherStore.City(id: 1, name: "Portland", admin1: "OR", country: "US", latitude: 45.5, longitude: -122.6)
+        weather.applySnapshot(
+            .init(current: .init(temperatureCelsius: 8, apparentCelsius: 6, weatherCode: 61, isDay: true),
+                  highCelsius: 10, lowCelsius: 5, sunrise: nil, sunset: nil, hours: [], timeZone: .current, updatedAt: .now),
+            for: city
         )
-        weather.applySnapshot(rainSnapshot, for: city)
         store.toggleSync()
         try? await Task.sleep(for: .milliseconds(20))
-        XCTAssertTrue(store.configuration.syncWithLocalWeather)
-        XCTAssertGreaterThan(store.activeMix.rain, 0.5)
+        XCTAssertEqual(store.activeKind, .rainy)
 
-        store.configuration.invertLocalWeather = true
-        XCTAssertGreaterThan(store.activeMix.sunlight, 0.6)
-        XCTAssertEqual(store.activeMix.rain, 0)
-
-        // Dragging a slider switches out of sync into manual mix.
-        store.setMixComponent(\.snow, to: 0.8)
-        XCTAssertFalse(store.configuration.syncWithLocalWeather)
-        XCTAssertEqual(store.activeMix.snow, 0.8)
+        weather.applySnapshot(
+            .init(current: .init(temperatureCelsius: 22, apparentCelsius: 22, weatherCode: 0, isDay: true),
+                  highCelsius: 25, lowCelsius: 14, sunrise: nil, sunset: nil, hours: [], timeZone: .current, updatedAt: .now),
+            for: city
+        )
+        try? await Task.sleep(for: .milliseconds(20))
+        XCTAssertNil(store.activeKind)
     }
 
     @MainActor
-    func testSettingsArchiveRoundTripsDynamicWeatherAndAcceptsLegacyArchives() throws {
+    func testSettingsArchiveRoundTripsDynamicWeatherAndRejectsInvalidIntensity() throws {
         let defaults = makeDefaults()
         let state = DynamicNotchState(defaults: defaults)
-        state.dynamicWeather.apply(preset: .snowfall)
+        state.dynamicWeather.select(kind: .snowy)
+        state.dynamicWeather.configuration.intensity = 0.8
         state.dynamicWeather.configuration.layer = .desktopOnly
-        state.dynamicWeather.configuration.displays = .allDisplays
-        state.dynamicWeather.configuration.pauseOnBattery = true
 
         let archive = SettingsArchive.capture(state)
         XCTAssertTrue(archive.isValid())
 
-        let data = try JSONEncoder().encode(archive)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("dw-archive-\(UUID().uuidString).json")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("dw-gpu-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
-        try data.write(to: url)
+        try JSONEncoder().encode(archive).write(to: url)
 
         state.dynamicWeather.reset()
-        XCTAssertFalse(state.dynamicWeather.configuration.enabled)
-
         try SettingsArchive.read(url).apply(to: state)
-        XCTAssertEqual(state.dynamicWeather.activePreset, .snowfall)
+        XCTAssertEqual(state.dynamicWeather.selectedManualKind, .snowy)
+        XCTAssertEqual(state.dynamicWeather.configuration.intensity, 0.8, accuracy: 0.001)
         XCTAssertEqual(state.dynamicWeather.configuration.layer, .desktopOnly)
-        XCTAssertEqual(state.dynamicWeather.configuration.displays, .allDisplays)
-        XCTAssertTrue(state.dynamicWeather.configuration.pauseOnBattery)
 
-        // Legacy archive without dynamicWeather remains valid and resets gracefully.
-        var legacy = archive
-        legacy.dynamicWeather = nil
-        XCTAssertTrue(legacy.isValid())
-        legacy.apply(to: state)
-        XCTAssertFalse(state.dynamicWeather.configuration.enabled)
-
-        // Invalid mix rejected.
         var bad = archive
-        bad.dynamicWeather?.mix.rain = 5.0
+        bad.dynamicWeather?.intensity = 3.0
         XCTAssertFalse(bad.isValid())
     }
 }

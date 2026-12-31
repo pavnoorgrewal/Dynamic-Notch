@@ -1092,10 +1092,6 @@ struct DynamicWeatherQuickBar: View {
     @ObservedObject var store: DynamicWeatherStore
     var openSettings: (() -> Void)?
 
-    private static let quickPresets: [DynamicWeatherPreset] = [
-        .rainyDay, .snowfall, .autumnBreeze, .goldenHour, .storm
-    ]
-
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: "sparkles")
@@ -1113,11 +1109,11 @@ struct DynamicWeatherQuickBar: View {
                          tint: Color(red: 0.45, green: 0.78, blue: 1.0)) {
                         store.toggleSync()
                     }
-                    ForEach(Self.quickPresets) { preset in
-                        chip(title: preset.shortTitle, symbol: preset.symbol,
-                             active: store.activePreset == preset,
-                             tint: preset.accent) {
-                            store.togglePreset(preset)
+                    ForEach(DynamicWeatherKind.allCases) { kind in
+                        chip(title: kind.rawValue, symbol: kind.symbol,
+                             active: store.selectedManualKind == kind,
+                             tint: kind.accent) {
+                            store.toggle(kind: kind)
                         }
                     }
                 }

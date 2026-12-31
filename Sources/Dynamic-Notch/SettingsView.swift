@@ -790,43 +790,50 @@ private struct DynamicWeatherSettingsSection: View {
     @ObservedObject var weather: WeatherStore
     @ObservedObject var store: DynamicWeatherStore
 
-    private let columns = [GridItem(.adaptive(minimum: 112), spacing: 8)]
-
     var body: some View {
         Section("Dynamic Weather") {
             Toggle("Enable Dynamic Weather", isOn: $store.configuration.enabled)
             LabeledContent("Active effect", value: store.statusSummary)
                 .foregroundStyle(.secondary)
 
-            LazyVGrid(columns: columns, spacing: 8) {
-                ForEach(DynamicWeatherPreset.allCases) { preset in
-                    let selected = store.activePreset == preset
+            HStack(spacing: 8) {
+                ForEach(DynamicWeatherKind.allCases) { kind in
+                    let selected = store.selectedManualKind == kind
                     Button {
-                        store.togglePreset(preset)
+                        store.toggle(kind: kind)
                     } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: preset.symbol)
-                                .foregroundStyle(selected ? .white : preset.accent)
-                            Text(preset.rawValue)
+                            Image(systemName: kind.symbol)
+                                .foregroundStyle(selected ? .white : kind.accent)
+                            Text(kind.rawValue)
                                 .font(.system(size: 12, weight: .medium))
-                                .lineLimit(1)
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .padding(.horizontal, 8)
+                        .padding(.vertical, 7)
                         .background(
-                            selected ? preset.accent.opacity(0.32) : Color.secondary.opacity(0.12),
+                            selected ? kind.accent.opacity(0.32) : Color.secondary.opacity(0.12),
                             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                         )
                         .overlay {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(selected ? preset.accent.opacity(0.65) : .clear, lineWidth: 1)
+                                .strokeBorder(selected ? kind.accent.opacity(0.65) : .clear, lineWidth: 1)
                         }
                     }
                     .buttonStyle(.plain)
                 }
             }
             .padding(.vertical, 2)
+
+            LabeledContent("Intensity") {
+                HStack(spacing: 8) {
+                    Slider(value: $store.configuration.intensity, in: 0.15...1.0)
+                        .frame(minWidth: 110, maxWidth: 180)
+                    Text("\(Int((store.configuration.intensity * 100).rounded()))%")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36, alignment: .trailing)
+                }
+            }
 
             Toggle("Sync with local weather", isOn: Binding(
                 get: { store.configuration.syncWithLocalWeather },
@@ -837,24 +844,12 @@ private struct DynamicWeatherSettingsSection: View {
                     store.configuration = next
                 }
             ))
-            if store.configuration.syncWithLocalWeather {
-                Toggle("Invert outside weather", isOn: $store.configuration.invertLocalWeather)
-                if weather.city == nil {
-                    Text("Choose a city below (or use your current location) so Dynamic Weather can match outside conditions.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
+            if store.configuration.syncWithLocalWeather && weather.city == nil {
+                Text("Choose a city below (or use your current location) so Dynamic Weather can match rain or snow outside.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
-            Text("Renders ambient rain, snow, autumn leaves, fog, and sunlight from the top of your display without Screen Recording or Accessibility permissions.")
+            Text("GPU-accelerated Rainy, Snowy, and Autumn snowfall from the top of your display — calm vertical fall with no wind, no window bars, and no Screen Recording or Accessibility permissions.")
                 .font(.callout).foregroundStyle(.secondary)
-        }
-
-        Section("Mix Your Own Sky") {
-            mixSlider("Rain", symbol: "cloud.rain.fill", keyPath: \.rain, tint: DynamicWeatherPreset.rainyDay.accent)
-            mixSlider("Snow", symbol: "snowflake", keyPath: \.snow, tint: DynamicWeatherPreset.snowfall.accent)
-            mixSlider("Autumn Leaves", symbol: "leaf.fill", keyPath: \.leaves, tint: DynamicWeatherPreset.autumnBreeze.accent)
-            mixSlider("Fog", symbol: "cloud.fog.fill", keyPath: \.fog, tint: Color(white: 0.78))
-            mixSlider("Sunlight", symbol: "sun.max.fill", keyPath: \.sunlight, tint: DynamicWeatherPreset.goldenHour.accent)
-            mixSlider("Wind", symbol: "wind", keyPath: \.wind, tint: Color(red: 0.62, green: 0.85, blue: 0.94))
         }
 
         Section("Desktop Behavior") {
@@ -866,49 +861,19 @@ private struct DynamicWeatherSettingsSection: View {
             Picker("Displays", selection: $store.configuration.displays) {
                 ForEach(DynamicWeatherDisplays.allCases) { Text($0.rawValue).tag($0) }
             }
-            Toggle("Settle on window top edges", isOn: $store.configuration.settleOnWindows)
-            Toggle("Stir snow and leaves with pointer", isOn: $store.configuration.cursorInteraction)
-            Toggle("Near-camera depth bokeh", isOn: $store.configuration.nearCameraDepth)
+            Toggle("Near-camera depth", isOn: $store.configuration.nearCameraDepth)
         }
 
         Section("Performance & Privacy") {
-            Picker("Performance", selection: $store.configuration.performance) {
+            Picker("Density", selection: $store.configuration.performance) {
                 ForEach(DynamicWeatherPerformance.allCases) { Text($0.rawValue).tag($0) }
             }
             Toggle("Pause on battery power", isOn: $store.configuration.pauseOnBattery)
             Toggle("Hide in full-screen apps", isOn: $store.configuration.hideInFullscreen)
             Toggle("Hide from screenshots & recordings", isOn: $store.configuration.hideFromCapture)
             if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                Text("macOS Reduce Motion is on, so Dynamic Weather automatically calms particle movement.")
+                Text("macOS Reduce Motion is on, so Dynamic Weather pauses automatically.")
                     .font(.callout).foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private func mixSlider(_ title: String, symbol: String, keyPath: WritableKeyPath<DynamicWeatherMix, Double>, tint: Color) -> some View {
-        let value = store.configuration.syncWithLocalWeather
-            ? store.activeMix[keyPath: keyPath]
-            : store.configuration.mix[keyPath: keyPath]
-        return LabeledContent {
-            HStack(spacing: 8) {
-                Slider(
-                    value: Binding(
-                        get: { value },
-                        set: { store.setMixComponent(keyPath, to: $0) }
-                    ),
-                    in: 0...1
-                )
-                .frame(minWidth: 110, maxWidth: 180)
-                Text("\(Int((value * 100).rounded()))%")
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .frame(width: 36, alignment: .trailing)
-            }
-        } label: {
-            Label {
-                Text(title)
-            } icon: {
-                Image(systemName: symbol).foregroundStyle(tint)
             }
         }
     }
