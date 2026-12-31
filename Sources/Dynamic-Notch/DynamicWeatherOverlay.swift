@@ -318,11 +318,33 @@ final class DynamicWeatherHostView: NSView {
         let layer: CALayer
     }
 
+    private enum Side {
+        case left, right
+        var direction: CGFloat { self == .left ? -1 : 1 }
+    }
+
+    private struct Runoff {
+        let side: Side
+        var flow: WeatherEdgeFlow
+        let phase: CGFloat
+        let layer: CALayer
+    }
+
+    private struct Release {
+        var motion: WeatherReleasedMotion
+        let amount: CGFloat
+        let phase: Double
+        let layer: CALayer
+    }
+
     private final class Roof {
         var building: WeatherBuilding
         var deposit = WeatherRoofDeposit()
         var leftWater: CGFloat = 0
         var rightWater: CGFloat = 0
+        var motion: WeatherWindowMotion
+        var runoff: [Runoff] = []
+        var lastSnowSlip = -Double.infinity
         var leaves: [SettledLeaf] = []
         let root = CALayer()
         let surface = CAShapeLayer()
@@ -334,8 +356,9 @@ final class DynamicWeatherHostView: NSView {
         private var renderedLeft: [ClosedRange<CGFloat>] = []
         private var renderedRight: [ClosedRange<CGFloat>] = []
 
-        init(_ building: WeatherBuilding, kind: DynamicWeatherKind) {
+        init(_ building: WeatherBuilding, kind: DynamicWeatherKind, at time: Double) {
             self.building = building
+            motion = WeatherWindowMotion(at: time)
             root.anchorPoint = .zero
             surface.fillColor = switch kind {
             case .rainy: NSColor(srgbRed: 0.65, green: 0.83, blue: 0.99, alpha: 0.48).cgColor
@@ -376,6 +399,13 @@ final class DynamicWeatherHostView: NSView {
             }
         }
 
+        func edge(on side: Side) -> CALayer { side == .left ? leftEdge : rightEdge }
+
+        func edgeIsVisible(_ side: Side, at y: CGFloat) -> Bool {
+            let spans = side == .left ? building.visibleLeftSpans : building.visibleRightSpans
+            return spans.contains { $0.contains(y) }
+        }
+
         private static func placeMask(_ mask: CAShapeLayer, on edge: CALayer, spans: [ClosedRange<CGFloat>]) {
             let path = CGMutablePath()
             for span in spans {
@@ -397,6 +427,7 @@ final class DynamicWeatherHostView: NSView {
     private var aroundWindows = false
     private var paused = false
     private var flights: [Flight] = []
+    private var released: [Release] = []
     private var pooledFlights: [CALayer] = []
     private var rng = WeatherRNG(seed: 0xC0FF_EE42_77AA_1203)
     private var lastStep: CFTimeInterval?
@@ -407,7 +438,7 @@ final class DynamicWeatherHostView: NSView {
     private var frontMaskRects: [CGRect] = []
     private var maskSize: CGSize = .zero
 
-    var hasContactWork: Bool { !paused && aroundWindows && (!roofs.isEmpty || !flights.isEmpty) }
+    var hasContactWork: Bool { !paused && aroundWindows && (!roofs.isEmpty || !flights.isEmpty || !released.isEmpty) }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -485,6 +516,8 @@ final class DynamicWeatherHostView: NSView {
             roofs.removeAll()
             for flight in flights { flight.layer.removeFromSuperlayer() }
             flights.removeAll()
+            for particle in released { particle.layer.removeFromSuperlayer() }
+            released.removeAll()
             pooledFlights.removeAll()
             spawnBudget = 0
             timeSinceSurfaceUpdate = 0
@@ -608,7 +641,7 @@ final class DynamicWeatherHostView: NSView {
         }
     }
 
-    func updateBuildings(_ next: [WeatherBuilding], clipParticles: Bool) {
+    func updateBuildings(_ next: [WeatherBuilding], clipParticles: Bool, at time: Double = CACurrentMediaTime()) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -633,15 +666,19 @@ final class DynamicWeatherHostView: NSView {
         let liveIDs = Set(next.map(\.windowID))
         for id in Array(roofs.keys) where !liveIDs.contains(id) {
             guard let removed = roofs.removeValue(forKey: id) else { continue }
-            if !paused { shed(from: removed, kind: kind) }
+            if !paused { shed(from: removed, kind: kind, at: time) }
             removed.root.removeFromSuperlayer()
         }
         for building in next {
             if let roof = roofs[building.windowID] {
+                let slip = roof.motion.move(from: roof.building.rect, to: building.rect, at: time)
                 roof.place(on: building)
+                if let slip, kind == .snowy, !paused, time - roof.lastSnowSlip > 0.27 {
+                    if slipSnow(on: roof, direction: slip, at: time) { roof.lastSnowSlip = time }
+                }
                 updateSurface(roof, kind: kind)
             } else if !building.visibleRoofSpans.isEmpty {
-                let roof = Roof(building, kind: kind)
+                let roof = Roof(building, kind: kind, at: time)
                 roofs[building.windowID] = roof
                 roofContainer.addSublayer(roof.root)
             }
@@ -678,6 +715,11 @@ final class DynamicWeatherHostView: NSView {
             }
         }
 
+        if kind == .rainy {
+            for roof in roofs.values { stepRunoff(on: roof, seconds: dt, at: now) }
+        }
+        stepReleases(seconds: dt, wind: wind)
+
         let spans = buildings.flatMap { building in
             building.visibleRoofSpans.map { (building.topY, $0) }
         }
@@ -697,7 +739,7 @@ final class DynamicWeatherHostView: NSView {
         if timeSinceSurfaceUpdate >= 0.12 {
             timeSinceSurfaceUpdate = 0
             for roof in roofs.values {
-                if kind == .rainy { drain(roof, wind: wind) }
+                if kind == .rainy { drain(roof, wind: wind, at: now) }
                 updateSurface(roof, kind: kind)
             }
         }
@@ -803,54 +845,215 @@ final class DynamicWeatherHostView: NSView {
         roof.surface.path = path
     }
 
-    private func drain(_ roof: Roof, wind: Double) {
-        let runoff = roof.deposit.drainRain(wind: wind)
-        roof.leftWater += runoff.left
-        roof.rightWater += runoff.right
-        let threshold = 0.055 + 0.04 * (1 - intensity)
-        if roof.leftWater >= threshold {
-            if !roof.building.visibleLeftSpans.isEmpty { runDown(roof.leftEdge, water: roof.leftWater) }
+    private func drain(_ roof: Roof, wind: Double, at time: Double) {
+        let roofVelocity = roof.motion.velocity(at: time)
+        let runoff = roof.deposit.drainRain(wind: wind - roofVelocity.dx / 980)
+        roof.leftWater = min(0.42, roof.leftWater + runoff.left)
+        roof.rightWater = min(0.42, roof.rightWater + runoff.right)
+        let threshold = 0.058 + 0.055 * (1 - intensity)
+        if roof.leftWater >= threshold, startRunoff(on: roof, side: .left, amount: roof.leftWater) {
             roof.leftWater = 0
         }
-        if roof.rightWater >= threshold {
-            if !roof.building.visibleRightSpans.isEmpty { runDown(roof.rightEdge, water: roof.rightWater) }
+        if roof.rightWater >= threshold, startRunoff(on: roof, side: .right, amount: roof.rightWater) {
             roof.rightWater = 0
         }
     }
 
-    private func runDown(_ edge: CALayer, water: CGFloat) {
-        guard (edge.sublayers?.count ?? 0) < 4, edge.bounds.height >= 24 else { return }
+    private func startRunoff(on roof: Roof, side: Side, amount: CGFloat) -> Bool {
+        let spans = side == .left ? roof.building.visibleLeftSpans : roof.building.visibleRightSpans
+        guard !spans.isEmpty, roof.runoff.filter({ $0.side == side }).count < 5 else { return false }
+        let width = min(4.8, 2.65 + amount * 6)
         let drop = CALayer()
-        let length = min(23, 9 + water * 60)
         drop.contents = DynamicWeatherSprites.waterBead
-        drop.bounds = CGRect(x: 0, y: 0, width: 4.6, height: length)
-        drop.position = CGPoint(x: 6, y: edge.bounds.height - 5)
-        edge.addSublayer(drop)
-        let slide = CABasicAnimation(keyPath: "position.y")
-        slide.fromValue = drop.position.y
-        slide.toValue = -length
-        slide.timingFunction = CAMediaTimingFunction(name: .easeIn)
-        let alpha = CAKeyframeAnimation(keyPath: "opacity")
-        alpha.values = [0, 0.86, 0.65, 0]
-        alpha.keyTimes = [0, 0.12, 0.83, 1]
-        animate(drop, using: [slide, alpha], duration: min(3.1, 0.55 + edge.bounds.height / 245))
+        drop.bounds = CGRect(x: 0, y: 0, width: width, height: width * 2.4)
+        drop.position = CGPoint(x: 6, y: roof.building.rect.height - 7)
+        drop.opacity = 0
+        roof.edge(on: side).addSublayer(drop)
+        let flow = WeatherEdgeFlow(amount: amount, speed: CGFloat(rng.range(12, 34)))
+        roof.runoff.append(Runoff(side: side, flow: flow, phase: rng.range(0, 6.28), layer: drop))
+        return true
     }
 
-    private func shed(from roof: Roof, kind: DynamicWeatherKind) {
+    private func stepRunoff(on roof: Roof, seconds: Double, at time: Double) {
+        guard !roof.runoff.isEmpty else { return }
+        let windowVelocity = roof.motion.velocity(at: time)
+        let height = roof.building.rect.height
+        for index in roof.runoff.indices.reversed() {
+            var drop = roof.runoff[index]
+            drop.flow.advance(seconds: seconds, windowVelocity: windowVelocity)
+            let y = height - 7 - drop.flow.distance
+            if y < 6 {
+                if roof.edgeIsVisible(drop.side, at: roof.building.rect.minY + 7) {
+                    detachRunoff(drop, from: roof, y: max(-8, y), velocity: windowVelocity,
+                                 sideways: drop.side.direction * 13)
+                } else {
+                    drop.layer.removeFromSuperlayer()
+                }
+                roof.runoff.remove(at: index)
+                continue
+            }
+
+            let lean = min(2.6, max(-2.6, -windowVelocity.dx / 175))
+            let wobble = sin(drop.flow.distance / 15 + drop.phase) * 0.72
+            drop.layer.position = CGPoint(x: 6 + lean * 0.68 + wobble, y: y)
+            drop.layer.setAffineTransform(CGAffineTransform(rotationAngle: lean * 0.075))
+            drop.layer.bounds.size.height = min(20, 7 + drop.flow.amount * 15 + drop.flow.speed * 0.044)
+            drop.layer.opacity = Float(min(0.77, drop.flow.age * 4.8))
+            roof.runoff[index] = drop
+        }
+    }
+
+    private func runoffPoint(_ drop: Runoff, on roof: Roof, y: CGFloat) -> CGPoint {
+        let frame = roof.edge(on: drop.side).frame
+        return CGPoint(x: roof.building.rect.minX + frame.minX + drop.layer.position.x,
+                       y: roof.building.rect.minY + y)
+    }
+
+    private func detachRunoff(_ drop: Runoff, from roof: Roof, y: CGFloat, velocity: CGVector,
+                              sideways: CGFloat) {
+        let point = runoffPoint(drop, on: roof, y: y)
+        let launch = CGVector(dx: velocity.dx * 0.5 + sideways, dy: velocity.dy * 0.42 - drop.flow.speed)
+        if !addRelease(.water, at: point, velocity: launch, amount: drop.flow.amount, reusing: drop.layer) {
+            drop.layer.removeFromSuperlayer()
+        }
+    }
+
+    private func shed(from roof: Roof, kind: DynamicWeatherKind, at time: Double) {
         let building = roof.building
-        if kind == .autumn {
+        let velocity = roof.motion.velocity(at: time)
+        switch kind {
+        case .autumn:
             for leaf in roof.leaves.prefix(6) where !leaf.layer.isHidden {
-                let p = CGPoint(x: building.rect.minX + leaf.fraction * building.rect.width, y: building.topY)
-                toss(on: contactContainer, image: leaf.image, from: p, width: 12, sideways: CGFloat(rng.range(-34, 34)),
-                     leap: 8, drop: 120, duration: 1.9)
+                let point = CGPoint(x: building.rect.minX + leaf.fraction * building.rect.width, y: building.topY)
+                toss(on: contactContainer, image: leaf.image, from: point, width: 12,
+                     sideways: CGFloat(rng.range(-34, 34)), leap: 8, drop: 120, duration: 1.9)
             }
-        } else {
-            for index in roof.deposit.levels.indices where roof.deposit.levels[index] > 0.10 {
-                let fraction = WeatherRoofDeposit.fraction(at: index)
-                let x = building.rect.minX + fraction * building.rect.width
+        case .rainy:
+            for drop in roof.runoff {
+                let y = drop.layer.position.y
+                guard roof.edgeIsVisible(drop.side, at: y + building.rect.minY) else { continue }
+                detachRunoff(drop, from: roof, y: y, velocity: velocity, sideways: drop.side.direction * 6)
+            }
+            let deposits = roof.deposit.levels.indices.filter { roof.deposit.levels[$0] > 0.13 }
+            for index in deposits.sorted(by: { roof.deposit.levels[$0] > roof.deposit.levels[$1] }).prefix(7) {
+                let x = building.rect.minX + WeatherRoofDeposit.fraction(at: index) * building.rect.width
                 guard building.visibleRoofSpans.contains(where: { $0.contains(x) }) else { continue }
-                releaseDeposit(from: CGPoint(x: x, y: building.topY), amount: roof.deposit.levels[index], kind: kind)
+                addRelease(.water, at: CGPoint(x: x, y: building.topY + 1),
+                           velocity: CGVector(dx: velocity.dx * 0.55 + rng.range(-9, 9), dy: velocity.dy * 0.42),
+                           amount: roof.deposit.levels[index] * 0.37, delay: rng.range(0, 0.12))
             }
+        case .snowy:
+            // Release small groups from the strongest deposits, with space between groups.
+            for start in stride(from: 0, to: WeatherRoofDeposit.binCount, by: 4) {
+                let end = min(WeatherRoofDeposit.binCount, start + 4)
+                let exposed = (start..<end).filter { index in
+                    let x = building.rect.minX + WeatherRoofDeposit.fraction(at: index) * building.rect.width
+                    return building.visibleRoofSpans.contains(where: { $0.contains(x) })
+                }
+                guard let bin = exposed.max(by: { roof.deposit.levels[$0] < roof.deposit.levels[$1] }) else { continue }
+                let mass = exposed.reduce(0) { $0 + roof.deposit.levels[$1] }
+                guard mass > 0.14 else { continue }
+                releaseSnow(from: roof, bin: bin, amount: min(1.05, mass * 0.35), velocity: velocity, drift: 0)
+            }
+        }
+    }
+
+    private func slipSnow(on roof: Roof, direction: CGFloat, at time: Double) -> Bool {
+        let frame = roof.building.rect
+        let bins = Array(roof.deposit.levels.indices)
+        let leading = direction > 0 ? Array(bins.suffix(6)) : Array(bins.prefix(6))
+        let exposed = leading.filter { index in
+            let x = frame.minX + WeatherRoofDeposit.fraction(at: index) * frame.width
+            return roof.building.visibleRoofSpans.contains(where: { $0.contains(x) })
+        }
+        guard let bin = exposed.max(by: { roof.deposit.levels[$0] < roof.deposit.levels[$1] }),
+              roof.deposit.levels[bin] > 0.24 else { return false }
+        let amount = roof.deposit.take(at: bin, limit: 0.29)
+        releaseSnow(from: roof, bin: bin, amount: amount, velocity: roof.motion.velocity(at: time),
+                    drift: direction * 38)
+        return true
+    }
+
+    private func releaseSnow(from roof: Roof, bin: Int, amount: CGFloat, velocity: CGVector, drift: CGFloat) {
+        let building = roof.building
+        let x = building.rect.minX + WeatherRoofDeposit.fraction(at: bin) * building.rect.width
+        let count = amount > 0.64 ? 5 : (amount > 0.28 ? 4 : 3)
+        let clusterDelay = rng.range(0, 0.16)
+        for piece in 0..<count {
+            let offset = CGFloat(piece) - CGFloat(count - 1) / 2
+            let point = CGPoint(x: x + offset * 4.4 + rng.range(-1.8, 1.8),
+                                y: building.topY + rng.range(1.5, 5.5))
+            let speed = CGVector(dx: velocity.dx * 0.32 + drift + offset * 4.5 + rng.range(-12, 12),
+                                 dy: velocity.dy * 0.32 + rng.range(-9, 10))
+            let fraction = piece == 0 ? 0.35 : 0.65 / CGFloat(count - 1)
+            addRelease(.snow, at: point, velocity: speed, amount: amount * fraction,
+                       delay: clusterDelay + rng.range(0, 0.11) + Double(piece) * 0.027)
+        }
+    }
+
+    @discardableResult
+    private func addRelease(_ material: WeatherReleaseMaterial, at point: CGPoint, velocity: CGVector,
+                            amount: CGFloat, delay: Double = 0, reusing existingLayer: CALayer? = nil) -> Bool {
+        guard released.count < 68 else { return false }
+        let particleLayer = existingLayer ?? CALayer()
+        if existingLayer == nil {
+            let water = material == .water
+            let width = water ? min(4.4, 2.3 + amount * 4) : min(9.0, 3.1 + amount * 20) * rng.range(0.82, 1.2)
+            particleLayer.contents = water ? DynamicWeatherSprites.waterBead : DynamicWeatherSprites.snowMidPuff
+            particleLayer.bounds = CGRect(x: 0, y: 0, width: width, height: width * (water ? 2.6 : 0.84))
+            particleLayer.opacity = delay > 0 ? 0 : 0.82
+        }
+        particleLayer.position = point
+        contactContainer.addSublayer(particleLayer)
+        let fallScale = material == .snow ? min(1.66, 0.63 + amount * 2.0 + rng.range(0.04, 0.36)) : 1
+        let motion = WeatherReleasedMotion(material: material, point: point, velocity: velocity,
+                                          delay: delay, fallScale: fallScale)
+        released.append(Release(motion: motion, amount: amount, phase: rng.range(0, 6.28), layer: particleLayer))
+        return true
+    }
+
+    private func stepReleases(seconds: Double, wind: CGFloat) {
+        for index in released.indices.reversed() {
+            var particle = released[index]
+            let before = particle.motion.point
+            let noise = particle.motion.material == .snow ? sin(particle.phase + particle.motion.age * 3.2) * 0.26 : 0
+            particle.motion.advance(seconds: seconds, wind: wind + noise)
+            let next = particle.motion.point
+            if particle.motion.expired || next.y < -22 || next.x < -32 || next.x > bounds.width + 32 {
+                particle.layer.removeFromSuperlayer()
+                released.remove(at: index)
+                continue
+            }
+            guard particle.motion.isVisible else {
+                released[index] = particle
+                continue
+            }
+            if let hit = WeatherContactPhysics.firstImpact(from: before, to: next, on: buildings),
+               let roof = roofs[hit.windowID] {
+                let fraction = (hit.point.x - roof.building.rect.minX) / max(1, roof.building.rect.width)
+                roof.deposit.collect(particle.amount, at: fraction)
+                if particle.motion.material == .water, particle.motion.velocity.dy < -110,
+                   particle.amount > 0.04 {
+                    toss(on: contactContainer, image: DynamicWeatherSprites.waterSplash,
+                         from: CGPoint(x: hit.point.x, y: hit.point.y + 1.5), width: 2.4,
+                         sideways: rng.range(-7, 7), leap: 4, drop: 5, duration: 0.26)
+                }
+                particle.layer.removeFromSuperlayer()
+                released.remove(at: index)
+                continue
+            }
+            let velocity = particle.motion.velocity
+            let rotation = particle.motion.material == .water
+                ? atan2(velocity.dx, max(40, -velocity.dy)) : sin(particle.phase + particle.motion.age * 4.2) * 0.7
+            particle.layer.position = next
+            if particle.motion.material == .water {
+                let height = particle.layer.bounds.height
+                let stretched = min(24, particle.layer.bounds.width * 2 + max(0, -velocity.dy) * 0.027)
+                particle.layer.bounds.size.height = height + (stretched - height) * (1 - exp(-seconds * 12))
+            }
+            particle.layer.setAffineTransform(CGAffineTransform(rotationAngle: rotation))
+            particle.layer.opacity = Float(particle.motion.opacity * 0.82)
+            released[index] = particle
         }
     }
 
@@ -876,19 +1079,12 @@ final class DynamicWeatherHostView: NSView {
                 guard roof.building.visibleRoofSpans.contains(where: { $0.contains(x) }) else { continue }
                 let amount = roof.deposit.take(at: index, limit: 0.27)
                 if amount > 0.12 {
-                    releaseDeposit(from: CGPoint(x: x, y: roof.building.topY), amount: amount, kind: kind)
+                    let time = lastStep ?? CACurrentMediaTime()
+                    releaseSnow(from: roof, bin: index, amount: amount, velocity: roof.motion.velocity(at: time),
+                                drift: direction * 25)
                 }
             }
         }
-    }
-
-    private func releaseDeposit(from point: CGPoint, amount: CGFloat, kind: DynamicWeatherKind) {
-        let snow = kind == .snowy
-        let sprite = snow ? DynamicWeatherSprites.snowMidPuff : DynamicWeatherSprites.waterBead
-        toss(on: contactContainer, image: sprite, from: point,
-             width: snow ? 4 + amount * 8 : 2.8, sideways: CGFloat(rng.range(-21, 21)),
-             leap: snow ? 3.3 : 0, drop: snow ? 85 : 118,
-             duration: snow ? rng.range(0.7, 1.4) : rng.range(0.48, 0.8))
     }
 
     private func toss(on container: CALayer, image: CGImage, from start: CGPoint, width: CGFloat,
@@ -1171,7 +1367,7 @@ final class DynamicWeatherOverlayController {
         let contacts = around && surfaces.values.contains { $0.host.hasContactWork }
         if contacts {
             if contactTimer == nil {
-                let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+                let timer = Timer(timeInterval: 1.0 / 45, repeats: true) { [weak self] _ in
                     MainActor.assumeIsolated {
                         guard let self else { return }
                         let time = CACurrentMediaTime()
@@ -1192,7 +1388,7 @@ final class DynamicWeatherOverlayController {
 
     private func scheduleWindowScan(aroundWindows: Bool) {
         let recentlyMoved = CACurrentMediaTime() - lastWindowMovement < 0.45
-        let scanRate = aroundWindows ? (recentlyMoved ? 1.0 / 30 : 0.105) : 0.46
+        let scanRate = aroundWindows ? (recentlyMoved ? 1.0 / 45 : 0.105) : 0.46
         let timer = Timer(timeInterval: scanRate, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }

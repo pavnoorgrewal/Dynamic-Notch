@@ -229,6 +229,77 @@ final class DynamicWeatherTests: XCTestCase {
         let mask = try XCTUnwrap((leftEdge.mask as? CAShapeLayer)?.path)
         XCTAssertTrue(mask.contains(CGPoint(x: 6, y: 70)))
         XCTAssertFalse(mask.contains(CGPoint(x: 6, y: 102)))
+
+        let activeDrops = (leftEdge.sublayers ?? []) + (rightEdge.sublayers ?? [])
+        let airborne = try XCTUnwrap(host.layer?.sublayers?.first?.sublayers?.last)
+        host.updateBuildings([], clipParticles: true)
+        XCTAssertTrue(activeDrops.contains { $0.superlayer === airborne })
+    }
+
+    func testFastWindowReversalCanShedSnowButResizingDoesNotImpartVelocity() {
+        var motion = WeatherWindowMotion(at: 0)
+        let start = CGRect(x: 200, y: 140, width: 410, height: 220)
+        let forward = start.offsetBy(dx: 22, dy: 0)
+        XCTAssertNil(motion.move(from: start, to: forward, at: 0.041))
+        XCTAssertGreaterThan(motion.velocity(at: 0.05).dx, 280)
+        let reversed = forward.offsetBy(dx: -18, dy: 0)
+        XCTAssertEqual(motion.move(from: forward, to: reversed, at: 0.079), 1)
+        XCTAssertLessThan(abs(motion.velocity(at: 0.85).dx), 5)
+        let resized = CGRect(x: reversed.minX, y: reversed.minY, width: 450, height: 243)
+        XCTAssertNil(motion.move(from: reversed, to: resized, at: 0.9))
+        XCTAssertEqual(motion.velocity(at: 0.92), .zero)
+    }
+
+    func testDetachedWaterKeepsMomentumAndFallsFasterThanSnow() {
+        var snow = WeatherReleasedMotion(material: .snow, point: CGPoint(x: 0, y: 600),
+                                         velocity: CGVector(dx: 85, dy: 0), delay: 0.10)
+        snow.advance(seconds: 0.06, wind: 0)
+        XCTAssertFalse(snow.isVisible)
+        XCTAssertEqual(snow.point, CGPoint(x: 0, y: 600))
+        snow.advance(seconds: 0.24, wind: 0)
+        XCTAssertGreaterThan(snow.point.x, 10)
+        XCTAssertLessThan(snow.point.y, 600)
+        XCTAssertGreaterThan(snow.point.y, 585)
+
+        var water = WeatherReleasedMotion(material: .water, point: CGPoint(x: 0, y: 600),
+                                          velocity: CGVector(dx: 85, dy: -175))
+        for _ in 0..<9 { water.advance(seconds: 1.0 / 30, wind: 0) }
+        XCTAssertLessThan(water.point.y, 535)
+        XCTAssertLessThan(water.velocity.dy, -175)
+        XCTAssertGreaterThan(water.point.x, 18)
+    }
+
+    func testRunoffAcceleratesConsistentlyAcrossFrameRates() {
+        var slowerFrames = WeatherEdgeFlow(amount: 0.15, speed: 15)
+        var fasterFrames = slowerFrames
+        for _ in 0..<11 { slowerFrames.advance(seconds: 0.04, windowVelocity: .zero) }
+        for _ in 0..<22 { fasterFrames.advance(seconds: 0.02, windowVelocity: .zero) }
+        XCTAssertEqual(slowerFrames.distance, fasterFrames.distance, accuracy: 0.0001)
+        XCTAssertEqual(slowerFrames.speed, fasterFrames.speed, accuracy: 0.0001)
+        XCTAssertGreaterThan(slowerFrames.speed, 100)
+    }
+
+    @MainActor
+    func testSnowFromClosingWindowCanSettleOnTheWindowBelow() throws {
+        let host = DynamicWeatherHostView(frame: CGRect(x: 0, y: 0, width: 650, height: 530))
+        host.layout()
+        host.configure(kind: .snowy, intensity: 1, densityScale: 1, nearCameraDepth: true, showBuildingEffects: true)
+
+        let upper = building(id: 54, x: 100, y: 242)
+        let lower = building(id: 55, x: 100, y: 76)
+        host.updateBuildings([upper], clipParticles: true, at: 0)
+        for frame in 0..<245 { host.stepContacts(at: Double(frame) / 30) }
+        // Stop supplying fresh snow so the new roof can only receive the released deposit.
+        host.configure(kind: .snowy, intensity: 0, densityScale: 1, nearCameraDepth: true, showBuildingEffects: true)
+        for frame in 245..<365 { host.stepContacts(at: Double(frame) / 30) }
+        host.updateBuildings([lower], clipParticles: true, at: 365.0 / 30)
+        for frame in 365..<450 { host.stepContacts(at: Double(frame) / 30) }
+
+        let roofContainer = try XCTUnwrap(host.layer?.sublayers?[1])
+        let receiver = try XCTUnwrap(roofContainer.sublayers?.first)
+        let shape = try XCTUnwrap(receiver.sublayers?.first as? CAShapeLayer)
+        XCTAssertEqual(receiver.position, lower.rect.origin)
+        XCTAssertGreaterThan(shape.path?.boundingBox.height ?? 0, 0.15)
     }
 
     @MainActor

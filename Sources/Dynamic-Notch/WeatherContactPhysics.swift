@@ -80,3 +80,110 @@ struct WeatherRoofDeposit: Equatable {
         return levels[lower] + (levels[upper] - levels[lower]) * (index - CGFloat(lower))
     }
 }
+
+struct WeatherWindowMotion {
+    private var sampledAt: Double
+    private var sampledVelocity = CGVector.zero
+
+    init(at time: Double) { sampledAt = time }
+
+    func velocity(at time: Double) -> CGVector {
+        let damping = exp(-max(0, time - sampledAt - 0.055) / 0.16)
+        return CGVector(dx: sampledVelocity.dx * damping, dy: sampledVelocity.dy * damping)
+    }
+
+    /// Returns the direction of a brisk reversal or stop, when the settled snow can slip.
+    mutating func move(from previous: CGRect, to next: CGRect, at time: Double) -> CGFloat? {
+        let dx = next.minX - previous.minX
+        let dy = next.maxY - previous.maxY
+        guard abs(dx) > 0.25 || abs(dy) > 0.25 || previous.size != next.size else { return nil }
+        guard abs(next.width - previous.width) <= 2, abs(next.height - previous.height) <= 2,
+              hypot(dx, dy) <= 95 else {
+            sampledVelocity = .zero
+            sampledAt = time
+            return nil
+        }
+        let before = velocity(at: time)
+        let elapsed = min(0.12, max(1.0 / 60, time - sampledAt))
+        let targetX = max(-650, min(650, dx / elapsed))
+        let targetY = max(-520, min(520, dy / elapsed))
+        sampledVelocity = CGVector(dx: before.dx * 0.35 + targetX * 0.65,
+                                   dy: before.dy * 0.35 + targetY * 0.65)
+        sampledAt = time
+        let change = before.dx - targetX
+        guard abs(before.dx) > 200, abs(change) > 360, abs(before.dx) > abs(before.dy) * 0.7 else {
+            return nil
+        }
+        return change > 0 ? 1 : -1
+    }
+}
+
+struct WeatherEdgeFlow {
+    var distance: CGFloat = 0
+    private(set) var speed: CGFloat
+    private(set) var age = 0.0
+    let amount: CGFloat
+
+    init(amount: CGFloat, speed: CGFloat) {
+        self.amount = amount
+        self.speed = speed
+    }
+
+    mutating func advance(seconds: Double, windowVelocity: CGVector) {
+        age += seconds
+        let terminal = 135 + amount * 310
+        let target = max(45, terminal + windowVelocity.dy * 0.24)
+        let drag: CGFloat = 2.0
+        let damping = exp(-drag * seconds)
+        distance += target * seconds + (speed - target) * (1 - damping) / drag
+        speed = target + (speed - target) * damping
+    }
+}
+
+enum WeatherReleaseMaterial: Equatable {
+    case water, snow
+
+    var lifetime: Double { self == .water ? 1.15 : 2.7 }
+}
+
+struct WeatherReleasedMotion {
+    let material: WeatherReleaseMaterial
+    private let fallScale: CGFloat
+    var point: CGPoint
+    private(set) var velocity: CGVector
+    private(set) var age: Double
+
+    init(material: WeatherReleaseMaterial, point: CGPoint, velocity: CGVector, delay: Double = 0,
+         fallScale: CGFloat = 1) {
+        self.material = material
+        self.fallScale = fallScale
+        self.point = point
+        self.velocity = velocity
+        self.age = -delay
+    }
+
+    var isVisible: Bool { age >= 0 }
+    var expired: Bool { age >= material.lifetime }
+
+    var opacity: Double {
+        guard isVisible else { return 0 }
+        let fadeFrom = material.lifetime * 0.72
+        return max(0, min(1, (material.lifetime - age) / (material.lifetime - fadeFrom)))
+    }
+
+    mutating func advance(seconds: Double, wind: CGFloat) {
+        age += seconds
+        guard isVisible else { return }
+        let dt = min(age, seconds)
+        let water = material == .water
+        let resistance = water ? 1.45 : 2.0
+        let terminal = CGVector(dx: wind * (water ? 38 : 61),
+                                dy: water ? -620 : -132 * fallScale)
+        let damping = exp(-resistance * dt)
+        let distanceFactor = (1 - damping) / resistance
+        point.x += terminal.dx * dt + (velocity.dx - terminal.dx) * distanceFactor
+        point.y += terminal.dy * dt + (velocity.dy - terminal.dy) * distanceFactor
+        velocity = CGVector(dx: terminal.dx + (velocity.dx - terminal.dx) * damping,
+                            dy: terminal.dy + (velocity.dy - terminal.dy) * damping)
+    }
+}

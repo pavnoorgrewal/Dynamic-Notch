@@ -55,8 +55,8 @@ fi
 
 swift build "${options[@]}"
 bin="$(swift build "${options[@]}" --show-bin-path)"
-mkdir -p dist
-stage="$(mktemp -d "$PWD/dist/.staging.XXXXXX")"
+mkdir -p dist .build
+stage="$(mktemp -d "$PWD/.build/notch-staging.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 bundle="$stage/Dynamic Notch.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
@@ -161,7 +161,19 @@ fi
 ditto -x -k "$stage/Dynamic-Notch-macOS.zip" "$stage/Verification"
 archived_bundle="$stage/Verification/Dynamic Notch.app"
 xattr -cr "$archived_bundle"
-codesign --verify --deep --strict "$archived_bundle"
+# Finder can add a bundle flag to an extracted app while packaging. Retry strict
+# verification after removing only that generated attribute from the temporary copy.
+verification=""
+for attempt in 1 2 3 4; do
+    if verification="$(codesign --verify --deep --strict --verbose=2 "$archived_bundle" 2>&1)"; then
+        break
+    fi
+    if [[ "$attempt" == 4 || "$verification" != *"Disallowed xattr com.apple.FinderInfo"* ]]; then
+        printf '%s\n' "$verification" >&2
+        exit 1
+    fi
+    xattr -rd com.apple.FinderInfo "$archived_bundle"
+done
 if [[ -n "$identity" ]]; then
     xcrun stapler validate "$archived_bundle"
     spctl --assess --type execute --verbose "$archived_bundle"
