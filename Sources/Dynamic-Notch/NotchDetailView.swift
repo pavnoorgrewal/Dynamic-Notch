@@ -65,11 +65,7 @@ struct NotchDetailView: View {
                 EmptyNotice(icon: "calendar", title: "Event unavailable", detail: "Return to Calendar to refresh the day.", tint: NotchDesign.calendar)
             }
         case .weather, .systemWeather:
-            ScrollView {
-                NotchWeatherView(store: state.weather)
-                    .padding(.bottom, 5)
-            }
-            .scrollBounceBehavior(.basedOnSize)
+            NotchWeatherView(store: state.weather)
         case .camera, .systemCamera:
             CameraMirror(mirror: state.camera, active: state.expanded && state.detail == detail) {
                 state.activateCamera(for: detail)

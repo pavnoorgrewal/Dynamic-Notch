@@ -740,7 +740,7 @@ struct NotchWeatherView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: showsSearchField ? 4 : 8) {
             header
 
             if showsSearchField {
@@ -949,14 +949,15 @@ struct NotchWeatherView: View {
             }
         }
         .frame(maxHeight: 152)
+        .scrollIndicators(.hidden)
     }
 
     private func currentHero(current: WeatherStore.Current, city: WeatherStore.City) -> some View {
         HStack(alignment: .center, spacing: 12) {
-            WeatherSymbolView(condition: current.condition, size: 38)
-                .frame(width: 44, height: 42)
+            WeatherSymbolView(condition: current.condition, size: showsSearchField ? 29 : 38)
+                .frame(width: showsSearchField ? 36 : 44, height: showsSearchField ? 32 : 42)
             Text(store.formatTemperature(celsius: current.temperatureCelsius))
-                .font(.system(size: 38, weight: .light, design: .rounded))
+                .font(.system(size: showsSearchField ? 30 : 38, weight: .light, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(.white)
                 .lineLimit(1)
@@ -982,7 +983,8 @@ struct NotchWeatherView: View {
                 }
             }
         }
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, showsSearchField ? 3 : 10)
         .dynamicNotchCard()
     }
 
@@ -993,7 +995,7 @@ struct NotchWeatherView: View {
                 ForEach(store.hours) { hour in
                     let age = Date.now.timeIntervalSince(hour.time)
                     let isCurrent = (0..<3600).contains(age)
-                    VStack(spacing: 4) {
+                    VStack(spacing: showsSearchField ? 3 : 4) {
                         Text(isCurrent ? "Now" : hourLabel(hour.time))
                             .font(.system(size: 9.5, weight: isCurrent ? .semibold : .medium))
                             .foregroundStyle(isCurrent ? paper : muted)
@@ -1018,12 +1020,13 @@ struct NotchWeatherView: View {
                             .foregroundStyle(.white.opacity(0.95))
                     }
                     .frame(width: 44)
-                    .padding(.vertical, 5)
+                    .padding(.vertical, showsSearchField ? 2 : 5)
                     .background(isCurrent ? NotchDesign.card : .clear,
                                 in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
             }
         }
+        .fixedSize(horizontal: false, vertical: true)
         .scrollIndicators(.hidden)
     }
 
