@@ -93,7 +93,7 @@ struct DynamicWeatherConfiguration: Codable, Equatable {
     var displays: DynamicWeatherDisplays = .activeDisplay
     var performance: DynamicWeatherPerformance = .automatic
     var nearCameraDepth = true
-    var pauseOnBattery = true
+    var pauseOnBattery = false
     var hideInFullscreen = true
     var hideFromCapture = true
 
@@ -106,7 +106,7 @@ struct DynamicWeatherConfiguration: Codable, Equatable {
         displays: DynamicWeatherDisplays = .activeDisplay,
         performance: DynamicWeatherPerformance = .automatic,
         nearCameraDepth: Bool = true,
-        pauseOnBattery: Bool = true,
+        pauseOnBattery: Bool = false,
         hideInFullscreen: Bool = true,
         hideFromCapture: Bool = true
     ) {
@@ -144,7 +144,7 @@ struct DynamicWeatherConfiguration: Codable, Equatable {
         displays = try c.decodeIfPresent(DynamicWeatherDisplays.self, forKey: .displays) ?? .activeDisplay
         performance = try c.decodeIfPresent(DynamicWeatherPerformance.self, forKey: .performance) ?? .automatic
         nearCameraDepth = try c.decodeIfPresent(Bool.self, forKey: .nearCameraDepth) ?? true
-        pauseOnBattery = try c.decodeIfPresent(Bool.self, forKey: .pauseOnBattery) ?? true
+        pauseOnBattery = try c.decodeIfPresent(Bool.self, forKey: .pauseOnBattery) ?? false
         hideInFullscreen = try c.decodeIfPresent(Bool.self, forKey: .hideInFullscreen) ?? true
         hideFromCapture = try c.decodeIfPresent(Bool.self, forKey: .hideFromCapture) ?? true
 

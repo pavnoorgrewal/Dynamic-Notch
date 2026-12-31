@@ -7,7 +7,7 @@ import QuartzCore
 /// Minimal geometry-only window inspection (zero Screen Recording or Accessibility permissions).
 /// Never reads window titles or owner names; ignores our own app and Stage Manager thumbnails.
 struct WeatherWindowState: Equatable {
-    var focusedCutout: CGRect? // AppKit layer coordinates (origin bottom-left of display)
+    var focusedCutout: CGRect? // CALayer coordinates (origin bottom-left of display)
     var hasFullscreenApp = false
 }
 
@@ -57,185 +57,161 @@ enum WeatherWindowInspector {
     }
 }
 
-/// Builds hardware-accelerated GPU `CAEmitterLayer` configurations for Rainy, Snowy, and Autumn.
-/// All three weather types fall calmly straight down with zero wind/breeze forces.
-enum DynamicWeatherEmitterBuilder {
-    static func makeEmitter(kind: DynamicWeatherKind, size: CGSize, intensity: Double,
-                            densityScale: Double, nearCameraDepth: Bool) -> CAEmitterLayer {
-        let emitter = CAEmitterLayer()
-        emitter.frame = CGRect(origin: .zero, size: size)
-        emitter.emitterPosition = CGPoint(x: size.width / 2, y: size.height + 40)
-        emitter.emitterSize = CGSize(width: size.width + 60, height: 1)
-        emitter.emitterShape = .line
-        emitter.emitterMode = .volume
-        emitter.renderMode = .unordered
-        emitter.preservesDepth = false
-        emitter.masksToBounds = true
-        emitter.emitterCells = cells(kind: kind, size: size, intensity: intensity,
-                                     densityScale: densityScale, nearCameraDepth: nearCameraDepth)
-        return emitter
+/// Deterministic lightweight PRNG so particle placement is evenly distributed across the screen.
+private struct WeatherRNG {
+    private var state: UInt64
+    init(seed: UInt64 = 0x9F1A_3C7E_2D4B_8061) { self.state = seed }
+    mutating func unit() -> Double {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        z = z ^ (z >> 31)
+        return Double(z >> 11) / Double(1 << 53)
     }
+    mutating func range(_ lo: Double, _ hi: Double) -> Double { lo + (hi - lo) * unit() }
+    mutating func int(_ upper: Int) -> Int { upper <= 1 ? 0 : Int(unit() * Double(upper)) % upper }
+}
 
-    static func cells(kind: DynamicWeatherKind, size: CGSize, intensity: Double,
-                      densityScale: Double, nearCameraDepth: Bool) -> [CAEmitterCell] {
+/// Pure spec describing one looping GPU-animated particle layer.
+struct WeatherParticleSpec: Equatable {
+    let x: Double
+    let width: Double
+    let height: Double
+    let duration: Double
+    let phase: Double // 0...1 starting progress so the screen is full immediately on launch
+    let opacity: Double
+    let spinRadians: Double // 0 for rain; gentle rotation for snow crystals and autumn leaves
+    let flipsHorizontally: Bool // calm 3D-like leaf flutter via scale.x animation (zero wind)
+    let depthTier: Int // 0 = far, 1 = mid, 2 = near
+    let spriteIndex: Int
+}
+
+/// Builds deterministic calm vertical particle specs for Rainy, Snowy, and Autumn.
+/// Every particle falls straight down with zero sideways wind or breezes.
+enum DynamicWeatherLayoutBuilder {
+    static func particles(
+        kind: DynamicWeatherKind,
+        size: CGSize,
+        intensity: Double,
+        densityScale: Double,
+        nearCameraDepth: Bool
+    ) -> [WeatherParticleSpec] {
+        guard size.width > 10, size.height > 10 else { return [] }
         let widthFactor = max(0.65, min(2.2, Double(size.width) / 1440.0))
         let scaled = max(0.08, min(1.0, intensity)) * max(0.25, min(1.0, densityScale)) * widthFactor
-        let fallHeight = Double(size.height) + 120.0
+        let w = Double(size.width)
+        let h = Double(size.height)
+        var rng = WeatherRNG(seed: 0x2026_1231 ^ UInt64(kind.rawValue.hashValue & 0xFFFF))
+        var result: [WeatherParticleSpec] = []
 
         switch kind {
         case .rainy:
-            var list: [CAEmitterCell] = []
-            // Far delicate drizzle depth layer.
-            let far = CAEmitterCell()
-            far.name = "rainFar"
-            far.contents = DynamicWeatherSprites.rainFar
-            far.birthRate = Float(62.0 * scaled)
-            far.velocity = 470
-            far.velocityRange = 65
-            far.emissionLongitude = -.pi / 2
-            far.emissionRange = 0
-            far.xAcceleration = 0
-            far.yAcceleration = 0
-            far.lifetime = Float(fallHeight / 420.0)
-            far.scale = 0.85
-            far.scaleRange = 0.15
-            far.alphaSpeed = -0.05
-            list.append(far)
+            let farCount = max(16, Int((95.0 * scaled).rounded()))
+            let midCount = max(12, Int((72.0 * scaled).rounded()))
+            let nearCount = nearCameraDepth ? max(5, Int((22.0 * scaled).rounded())) : 0
+            result.reserveCapacity(farCount + midCount + nearCount)
 
-            // Mid crisp tapered rain streaks.
-            let mid = CAEmitterCell()
-            mid.name = "rainMid"
-            mid.contents = DynamicWeatherSprites.rainMid
-            mid.birthRate = Float(48.0 * scaled)
-            mid.velocity = 710
-            mid.velocityRange = 95
-            mid.emissionLongitude = -.pi / 2
-            mid.emissionRange = 0
-            mid.xAcceleration = 0
-            mid.yAcceleration = 0
-            mid.lifetime = Float(fallHeight / 640.0)
-            mid.scale = 0.90
-            mid.scaleRange = 0.18
-            mid.alphaSpeed = -0.08
-            list.append(mid)
-
-            // Optional near-camera foreground rain depth.
-            if nearCameraDepth {
-                let near = CAEmitterCell()
-                near.name = "rainNear"
-                near.contents = DynamicWeatherSprites.rainNear
-                near.birthRate = Float(14.0 * scaled)
-                near.velocity = 960
-                near.velocityRange = 110
-                near.emissionLongitude = -.pi / 2
-                near.emissionRange = 0
-                near.xAcceleration = 0
-                near.yAcceleration = 0
-                near.lifetime = Float(fallHeight / 880.0)
-                near.scale = 0.95
-                near.scaleRange = 0.15
-                near.alphaSpeed = -0.10
-                list.append(near)
+            for _ in 0..<farCount {
+                let speed = rng.range(430, 540)
+                let height = rng.range(22, 32)
+                result.append(WeatherParticleSpec(
+                    x: rng.range(4, w - 4), width: 2.5, height: height,
+                    duration: (h + height + 30) / speed, phase: rng.unit(),
+                    opacity: rng.range(0.32, 0.52), spinRadians: 0,
+                    flipsHorizontally: false, depthTier: 0, spriteIndex: 0
+                ))
             }
-            return list
+            for _ in 0..<midCount {
+                let speed = rng.range(660, 820)
+                let height = rng.range(36, 52)
+                result.append(WeatherParticleSpec(
+                    x: rng.range(4, w - 4), width: 3.5, height: height,
+                    duration: (h + height + 40) / speed, phase: rng.unit(),
+                    opacity: rng.range(0.55, 0.80), spinRadians: 0,
+                    flipsHorizontally: false, depthTier: 1, spriteIndex: 1
+                ))
+            }
+            for _ in 0..<nearCount {
+                let speed = rng.range(900, 1080)
+                let height = rng.range(54, 76)
+                result.append(WeatherParticleSpec(
+                    x: rng.range(6, w - 6), width: 5.0, height: height,
+                    duration: (h + height + 50) / speed, phase: rng.unit(),
+                    opacity: rng.range(0.38, 0.62), spinRadians: 0,
+                    flipsHorizontally: false, depthTier: 2, spriteIndex: 2
+                ))
+            }
 
         case .snowy:
-            var list: [CAEmitterCell] = []
-            // Far tiny quiet specks.
-            let far = CAEmitterCell()
-            far.name = "snowFar"
-            far.contents = DynamicWeatherSprites.snowFar
-            far.birthRate = Float(22.0 * scaled)
-            far.velocity = 32
-            far.velocityRange = 10
-            far.emissionLongitude = -.pi / 2
-            far.emissionRange = 0.08
-            far.xAcceleration = 0
-            far.yAcceleration = 0
-            far.lifetime = Float(fallHeight / 24.0)
-            far.scale = 0.72
-            far.scaleRange = 0.25
-            far.alphaSpeed = -0.004
-            list.append(far)
+            let farCount = max(14, Int((54.0 * scaled).rounded()))
+            let puffCount = max(10, Int((40.0 * scaled).rounded()))
+            let crystalCount = max(6, Int((22.0 * scaled).rounded()))
+            let nearCount = nearCameraDepth ? max(4, Int((12.0 * scaled).rounded())) : 0
+            result.reserveCapacity(farCount + puffCount + crystalCount + nearCount)
 
-            // Mid soft snow puffs.
-            let puff = CAEmitterCell()
-            puff.name = "snowMidPuff"
-            puff.contents = DynamicWeatherSprites.snowMidPuff
-            puff.birthRate = Float(18.0 * scaled)
-            puff.velocity = 54
-            puff.velocityRange = 16
-            puff.emissionLongitude = -.pi / 2
-            puff.emissionRange = 0.10
-            puff.xAcceleration = 0
-            puff.yAcceleration = 0
-            puff.lifetime = Float(fallHeight / 40.0)
-            puff.scale = 0.72
-            puff.scaleRange = 0.28
-            puff.alphaSpeed = -0.006
-            list.append(puff)
-
-            // Delicate 6-pointed crystalline flakes rotating calmly.
-            let crystal = CAEmitterCell()
-            crystal.name = "snowCrystal"
-            crystal.contents = DynamicWeatherSprites.snowCrystal
-            crystal.birthRate = Float(10.0 * scaled)
-            crystal.velocity = 60
-            crystal.velocityRange = 18
-            crystal.emissionLongitude = -.pi / 2
-            crystal.emissionRange = 0.10
-            crystal.xAcceleration = 0
-            crystal.yAcceleration = 0
-            crystal.spin = 0.0
-            crystal.spinRange = 0.65
-            crystal.lifetime = Float(fallHeight / 44.0)
-            crystal.scale = 0.62
-            crystal.scaleRange = 0.24
-            crystal.alphaSpeed = -0.006
-            list.append(crystal)
-
-            // Near-camera soft dreamy bokeh flakes.
-            if nearCameraDepth {
-                let near = CAEmitterCell()
-                near.name = "snowNearBokeh"
-                near.contents = DynamicWeatherSprites.snowNearBokeh
-                near.birthRate = Float(4.2 * scaled)
-                near.velocity = 92
-                near.velocityRange = 22
-                near.emissionLongitude = -.pi / 2
-                near.emissionRange = 0.06
-                near.xAcceleration = 0
-                near.yAcceleration = 0
-                near.lifetime = Float(fallHeight / 72.0)
-                near.scale = 0.85
-                near.scaleRange = 0.35
-                near.alphaSpeed = -0.008
-                list.append(near)
+            for _ in 0..<farCount {
+                let d = rng.range(3.5, 6.0)
+                let speed = rng.range(28, 42)
+                result.append(WeatherParticleSpec(
+                    x: rng.range(4, w - 4), width: d, height: d,
+                    duration: (h + 40) / speed, phase: rng.unit(),
+                    opacity: rng.range(0.50, 0.78), spinRadians: 0,
+                    flipsHorizontally: false, depthTier: 0, spriteIndex: 0
+                ))
             }
-            return list
+            for _ in 0..<puffCount {
+                let d = rng.range(7.0, 11.5)
+                let speed = rng.range(48, 70)
+                result.append(WeatherParticleSpec(
+                    x: rng.range(6, w - 6), width: d, height: d,
+                    duration: (h + 50) / speed, phase: rng.unit(),
+                    opacity: rng.range(0.75, 0.96), spinRadians: 0,
+                    flipsHorizontally: false, depthTier: 1, spriteIndex: 1
+                ))
+            }
+            for _ in 0..<crystalCount {
+                let d = rng.range(11.0, 16.5)
+                let speed = rng.range(52, 78)
+                result.append(WeatherParticleSpec(
+                    x: rng.range(8, w - 8), width: d, height: d,
+                    duration: (h + 60) / speed, phase: rng.unit(),
+                    opacity: rng.range(0.72, 0.94), spinRadians: rng.unit() > 0.5 ? .pi * 2 : -.pi * 2,
+                    flipsHorizontally: false, depthTier: 1, spriteIndex: 2
+                ))
+            }
+            for _ in 0..<nearCount {
+                let d = rng.range(22.0, 34.0)
+                let speed = rng.range(82, 116)
+                result.append(WeatherParticleSpec(
+                    x: rng.range(12, w - 12), width: d, height: d,
+                    duration: (h + 80) / speed, phase: rng.unit(),
+                    opacity: rng.range(0.45, 0.72), spinRadians: 0,
+                    flipsHorizontally: false, depthTier: 2, spriteIndex: 3
+                ))
+            }
 
         case .autumn:
-            let perSprite = Float((22.0 * scaled) / Double(DynamicWeatherSprites.autumnLeaves.count))
-            return DynamicWeatherSprites.autumnLeaves.enumerated().map { index, leaf in
-                let cell = CAEmitterCell()
-                cell.name = "leaf_\(index)"
-                cell.contents = leaf.image
-                cell.birthRate = perSprite
-                cell.velocity = 62 + CGFloat(index % 3) * 14
-                cell.velocityRange = 22
-                cell.emissionLongitude = -.pi / 2
-                cell.emissionRange = 0.05 // Calm straight fall — no sideways wind/breeze.
-                cell.xAcceleration = 0
-                cell.yAcceleration = 0
-                cell.spin = index.isMultiple(of: 2) ? 0.38 : -0.38
-                cell.spinRange = 1.25
-                cell.lifetime = Float(fallHeight / 46.0)
-                cell.scale = (leaf.displaySize / 64.0) * (nearCameraDepth ? 1.05 : 0.85)
-                cell.scaleRange = 0.16
-                cell.alphaSpeed = -0.005
-                return cell
+            let count = max(12, Int((46.0 * scaled).rounded()))
+            result.reserveCapacity(count)
+            for idx in 0..<count {
+                let spriteIndex = idx % DynamicWeatherSprites.autumnLeaves.count
+                let isNear = nearCameraDepth && rng.unit() > 0.78
+                let baseSize = Double(DynamicWeatherSprites.autumnLeaves[spriteIndex].displaySize)
+                let d = baseSize * (isNear ? rng.range(1.12, 1.38) : rng.range(0.76, 1.06))
+                let speed = isNear ? rng.range(78, 108) : rng.range(48, 76)
+                result.append(WeatherParticleSpec(
+                    x: rng.range(14, w - 14), width: d, height: d,
+                    duration: (h + d * 2 + 40) / speed, phase: rng.unit(),
+                    opacity: isNear ? rng.range(0.84, 0.98) : rng.range(0.74, 0.94),
+                    spinRadians: rng.unit() > 0.5 ? .pi * 2 : -.pi * 2,
+                    flipsHorizontally: true,
+                    depthTier: isNear ? 2 : 1,
+                    spriteIndex: spriteIndex
+                ))
             }
         }
+        return result
     }
 }
 
@@ -244,35 +220,26 @@ private final class DynamicWeatherWindow: NSWindow {
     override var canBecomeMain: Bool { false }
 }
 
-private final class DynamicWeatherHostView: NSView {
-    let containerLayer = CALayer()
-    let bottomFadeMask = CAGradientLayer()
-    let cutoutMaskLayer = CAShapeLayer()
-    var emitterLayer: CAEmitterLayer?
+final class DynamicWeatherHostView: NSView {
+    private let particleContainer = CALayer()
+    private let cutoutMaskLayer = CAShapeLayer()
+    private var paused = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer = CALayer()
-        layer?.backgroundColor = NSColor.clear.cgColor
-        layer?.masksToBounds = true
+        let root = CALayer()
+        root.backgroundColor = NSColor.clear.cgColor
+        root.masksToBounds = true
+        layer = root
 
-        // Soft bottom fade dissolves particles cleanly before the Dock edge (zero harsh line).
-        bottomFadeMask.colors = [
-            NSColor.clear.cgColor,
-            NSColor.white.cgColor,
-            NSColor.white.cgColor
-        ]
-        bottomFadeMask.locations = [0.0, 0.08, 1.0]
-        bottomFadeMask.startPoint = CGPoint(x: 0.5, y: 0.0)
-        bottomFadeMask.endPoint = CGPoint(x: 0.5, y: 1.0)
-        containerLayer.mask = bottomFadeMask
+        particleContainer.frame = bounds
+        particleContainer.backgroundColor = NSColor.clear.cgColor
+        root.addSublayer(particleContainer)
 
         cutoutMaskLayer.fillRule = .evenOdd
         cutoutMaskLayer.fillColor = NSColor.white.cgColor
-
-        layer?.addSublayer(containerLayer)
-        syncGeometry()
+        cutoutMaskLayer.frame = bounds
     }
 
     @available(*, unavailable)
@@ -280,20 +247,10 @@ private final class DynamicWeatherHostView: NSView {
 
     override func layout() {
         super.layout()
-        syncGeometry()
-    }
-
-    func syncGeometry() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        containerLayer.frame = bounds
-        bottomFadeMask.frame = bounds
+        particleContainer.frame = bounds
         cutoutMaskLayer.frame = bounds
-        if let emitter = emitterLayer {
-            emitter.frame = bounds
-            emitter.emitterPosition = CGPoint(x: bounds.width / 2, y: bounds.height + 40)
-            emitter.emitterSize = CGSize(width: bounds.width + 60, height: 1)
-        }
         CATransaction.commit()
     }
 
@@ -313,36 +270,137 @@ private final class DynamicWeatherHostView: NSView {
         CATransaction.commit()
     }
 
-    func configure(kind: DynamicWeatherKind?, intensity: Double, densityScale: Double, nearCameraDepth: Bool) {
+    func setPaused(_ shouldPause: Bool) {
+        guard paused != shouldPause else { return }
+        paused = shouldPause
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        emitterLayer?.removeFromSuperlayer()
-        emitterLayer = nil
-
-        if let kind {
-            let emitter = DynamicWeatherEmitterBuilder.makeEmitter(
-                kind: kind,
-                size: bounds.size,
-                intensity: intensity,
-                densityScale: densityScale,
-                nearCameraDepth: nearCameraDepth
-            )
-            // Seed a few seconds into the future so particles already fill the screen smoothly on start.
-            emitter.beginTime = CACurrentMediaTime() - 10.0
-            containerLayer.addSublayer(emitter)
-            emitterLayer = emitter
+        if shouldPause {
+            let pausedTime = particleContainer.convertTime(CACurrentMediaTime(), from: nil)
+            particleContainer.speed = 0
+            particleContainer.timeOffset = pausedTime
+            particleContainer.opacity = 0
+        } else {
+            let pausedTime = particleContainer.timeOffset
+            particleContainer.speed = 1
+            particleContainer.timeOffset = 0
+            particleContainer.beginTime = 0
+            let timeSincePause = particleContainer.convertTime(CACurrentMediaTime(), from: nil) - pausedTime
+            particleContainer.beginTime = timeSincePause
+            particleContainer.opacity = 1
         }
         CATransaction.commit()
     }
 
-    func setPaused(_ paused: Bool) {
-        guard let emitter = emitterLayer else { return }
-        emitter.birthRate = paused ? 0 : 1
+    func configure(kind: DynamicWeatherKind?, intensity: Double, densityScale: Double, nearCameraDepth: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        particleContainer.sublayers?.forEach { $0.removeFromSuperlayer() }
+        particleContainer.speed = 1
+        particleContainer.timeOffset = 0
+        particleContainer.beginTime = 0
+        paused = false
+
+        guard let kind else {
+            CATransaction.commit()
+            return
+        }
+
+        let specs = DynamicWeatherLayoutBuilder.particles(
+            kind: kind,
+            size: bounds.size,
+            intensity: intensity,
+            densityScale: densityScale,
+            nearCameraDepth: nearCameraDepth
+        )
+        let h = bounds.height
+        let now = CACurrentMediaTime()
+
+        for spec in specs {
+            let sprite: CGImage = switch kind {
+            case .rainy:
+                spec.spriteIndex == 0 ? DynamicWeatherSprites.rainFar
+                    : (spec.spriteIndex == 1 ? DynamicWeatherSprites.rainMid : DynamicWeatherSprites.rainNear)
+            case .snowy:
+                switch spec.spriteIndex {
+                case 0: DynamicWeatherSprites.snowFar
+                case 1: DynamicWeatherSprites.snowMidPuff
+                case 2: DynamicWeatherSprites.snowCrystal
+                default: DynamicWeatherSprites.snowNearBokeh
+                }
+            case .autumn:
+                DynamicWeatherSprites.autumnLeaves[spec.spriteIndex % DynamicWeatherSprites.autumnLeaves.count].image
+            }
+
+            let startY = h + spec.height * 0.65
+            let endY = -spec.height * 0.75
+            let currentY = startY + (endY - startY) * spec.phase
+            let pLayer = CALayer()
+            pLayer.contents = sprite
+            pLayer.contentsGravity = .resize
+            pLayer.bounds = CGRect(x: 0, y: 0, width: spec.width, height: spec.height)
+            pLayer.position = CGPoint(x: spec.x, y: currentY)
+            pLayer.opacity = Float(spec.opacity)
+
+            // Smooth vertical fall on the WindowServer GPU compositor — zero CPU timer needed!
+            let fall = CABasicAnimation(keyPath: "position.y")
+            fall.fromValue = startY
+            fall.toValue = endY
+            fall.duration = spec.duration
+            fall.timeOffset = spec.phase * spec.duration
+            fall.beginTime = now
+            fall.repeatCount = .infinity
+            fall.timingFunction = CAMediaTimingFunction(name: .linear)
+            fall.isRemovedOnCompletion = false
+            pLayer.add(fall, forKey: "fall")
+
+            // Smooth fade-in at top edge and fade-out at bottom edge without any offscreen mask pass!
+            let alpha = CAKeyframeAnimation(keyPath: "opacity")
+            alpha.values = [0.0, Float(spec.opacity), Float(spec.opacity), 0.0]
+            alpha.keyTimes = [0.0, 0.05, 0.90, 1.0]
+            alpha.duration = spec.duration
+            alpha.timeOffset = spec.phase * spec.duration
+            alpha.beginTime = now
+            alpha.repeatCount = .infinity
+            alpha.isRemovedOnCompletion = false
+            pLayer.add(alpha, forKey: "fade")
+
+            if abs(spec.spinRadians) > 0.01 {
+                let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+                spin.fromValue = 0.0
+                spin.toValue = spec.spinRadians
+                spin.duration = kind == .snowy ? max(6.0, spec.duration * 0.85) : max(4.5, spec.duration * 0.65)
+                spin.timeOffset = spec.phase * spin.duration
+                spin.beginTime = now
+                spin.repeatCount = .infinity
+                spin.isRemovedOnCompletion = false
+                pLayer.add(spin, forKey: "spin")
+            }
+
+            if spec.flipsHorizontally {
+                // Gentle vertical-fall leaf tumble (no horizontal drift / no wind).
+                let tumble = CABasicAnimation(keyPath: "transform.scale.x")
+                tumble.fromValue = 1.0
+                tumble.toValue = 0.28
+                tumble.duration = 2.6 + (spec.phase * 1.4)
+                tumble.autoreverses = true
+                tumble.timeOffset = spec.phase * tumble.duration
+                tumble.beginTime = now
+                tumble.repeatCount = .infinity
+                tumble.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                tumble.isRemovedOnCompletion = false
+                pLayer.add(tumble, forKey: "tumble")
+            }
+
+            particleContainer.addSublayer(pLayer)
+        }
+
+        CATransaction.commit()
     }
 }
 
 /// GPU-composited Dynamic Weather controller. Runs zero per-frame timers: WindowServer renders all
-/// particles on the GPU while an ultra-lightweight 1 Hz / event-driven watcher updates focus cutouts.
+/// looping CALayer animations directly on the Metal GPU while an event-driven / 1 Hz check manages cutouts.
 @MainActor
 final class DynamicWeatherOverlayController {
     private let store: DynamicWeatherStore
@@ -496,7 +554,7 @@ final class DynamicWeatherOverlayController {
                 height: Int(screen.frame.height.rounded())
             )
             if surface.appliedKey != key {
-                surface.host.syncGeometry()
+                surface.host.layout()
                 surface.host.configure(kind: kind, intensity: config.intensity,
                                        densityScale: densityScale, nearCameraDepth: config.nearCameraDepth)
                 surface.appliedKey = key
@@ -515,7 +573,6 @@ final class DynamicWeatherOverlayController {
             return
         }
         guard windowWatcher == nil else { return }
-        // Ultra-low-frequency 1 Hz check (supplemented by instant didActivateApplication/space notifications).
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.watcherTick() }
         }

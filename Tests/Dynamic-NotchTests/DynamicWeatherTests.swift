@@ -23,7 +23,7 @@ final class DynamicWeatherTests: XCTestCase {
 
     func testConfigurationValidationAndLegacyMixMigration() throws {
         XCTAssertTrue(DynamicWeatherConfiguration().isValid)
-        XCTAssertTrue(DynamicWeatherConfiguration().pauseOnBattery)
+        XCTAssertFalse(DynamicWeatherConfiguration().pauseOnBattery)
         XCTAssertFalse(DynamicWeatherConfiguration(intensity: 1.5).isValid)
         XCTAssertFalse(DynamicWeatherConfiguration(intensity: -0.2).isValid)
         XCTAssertFalse(DynamicWeatherConfiguration(intensity: .nan).isValid)
@@ -40,22 +40,20 @@ final class DynamicWeatherTests: XCTestCase {
         XCTAssertEqual(decodedSnow.intensity, 0.72, accuracy: 0.001)
     }
 
-    func testEmitterCellsHaveZeroWindAndZeroBreezeAcrossAllKinds() {
+    func testParticleLayoutsFillScreenAndHaveZeroWind() {
         let size = CGSize(width: 1440, height: 900)
         for kind in DynamicWeatherKind.allCases {
-            let cells = DynamicWeatherEmitterBuilder.cells(
-                kind: kind, size: size, intensity: 0.75, densityScale: 1.0, nearCameraDepth: true
+            let specs = DynamicWeatherLayoutBuilder.particles(
+                kind: kind, size: size, intensity: 0.78, densityScale: 1.0, nearCameraDepth: true
             )
-            XCTAssertFalse(cells.isEmpty)
-            for cell in cells {
-                XCTAssertNotNil(cell.contents)
-                XCTAssertEqual(cell.xAcceleration, 0, "Expected zero wind acceleration for \(kind)")
-                XCTAssertEqual(cell.emissionLongitude, -.pi / 2, accuracy: 0.001)
-                if kind == .rainy {
-                    XCTAssertEqual(cell.emissionRange, 0)
-                } else {
-                    XCTAssertLessThanOrEqual(cell.emissionRange, 0.12)
-                }
+            XCTAssertGreaterThan(specs.count, 10)
+            XCTAssertTrue(specs.allSatisfy { $0.x >= 0 && $0.x <= size.width })
+            XCTAssertTrue(specs.allSatisfy { $0.duration > 0.5 && $0.phase >= 0 && $0.phase <= 1 })
+            XCTAssertTrue(specs.allSatisfy { $0.opacity > 0.1 && $0.opacity <= 1.0 })
+            if kind == .rainy {
+                XCTAssertTrue(specs.allSatisfy { $0.spinRadians == 0 && !$0.flipsHorizontally })
+            } else if kind == .autumn {
+                XCTAssertTrue(specs.allSatisfy { $0.flipsHorizontally })
             }
         }
     }
