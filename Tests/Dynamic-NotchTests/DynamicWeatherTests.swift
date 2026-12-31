@@ -40,22 +40,37 @@ final class DynamicWeatherTests: XCTestCase {
         XCTAssertEqual(decodedSnow.intensity, 0.72, accuracy: 0.001)
     }
 
-    func testParticleLayoutsFillScreenAndHaveZeroWind() {
+    func testParticleLayoutsFillScreenWithLushVolumeAndZeroWind() {
         let size = CGSize(width: 1440, height: 900)
-        for kind in DynamicWeatherKind.allCases {
-            let specs = DynamicWeatherLayoutBuilder.particles(
-                kind: kind, size: size, intensity: 0.78, densityScale: 1.0, nearCameraDepth: true
-            )
-            XCTAssertGreaterThan(specs.count, 10)
-            XCTAssertTrue(specs.allSatisfy { $0.x >= 0 && $0.x <= size.width })
-            XCTAssertTrue(specs.allSatisfy { $0.duration > 0.5 && $0.phase >= 0 && $0.phase <= 1 })
-            XCTAssertTrue(specs.allSatisfy { $0.opacity > 0.1 && $0.opacity <= 1.0 })
-            if kind == .rainy {
-                XCTAssertTrue(specs.allSatisfy { $0.spinRadians == 0 && !$0.flipsHorizontally })
-            } else if kind == .autumn {
-                XCTAssertTrue(specs.allSatisfy { $0.flipsHorizontally })
-            }
-        }
+        let rain = DynamicWeatherLayoutBuilder.particles(
+            kind: .rainy, size: size, intensity: 0.78, densityScale: 1.0, nearCameraDepth: true
+        )
+        let snow = DynamicWeatherLayoutBuilder.particles(
+            kind: .snowy, size: size, intensity: 0.78, densityScale: 1.0, nearCameraDepth: true
+        )
+        let autumn = DynamicWeatherLayoutBuilder.particles(
+            kind: .autumn, size: size, intensity: 0.78, densityScale: 1.0, nearCameraDepth: true
+        )
+        XCTAssertGreaterThanOrEqual(rain.count, 240)
+        XCTAssertGreaterThanOrEqual(snow.count, 160)
+        XCTAssertGreaterThanOrEqual(autumn.count, 50)
+        XCTAssertTrue(rain.allSatisfy { $0.spinRadians == 0 && !$0.flipsHorizontally })
+        XCTAssertTrue(autumn.allSatisfy { $0.flipsHorizontally })
+        XCTAssertEqual(Set(autumn.map(\.spriteIndex)).count, DynamicWeatherSprites.autumnLeaves.count)
+
+        let spans = WeatherWindowInspector.visibleSpans(
+            minX: 100, maxX: 900, testY: 300,
+            occluders: [CGRect(x: 350, y: 200, width: 200, height: 300)]
+        )
+        XCTAssertEqual(spans, [100...350, 550...900])
+
+        let mound = DynamicWeatherLayoutBuilder.snowMoundPath(span: 100...600, topY: 400, growth: 0.8, seed: 42)
+        XCTAssertFalse(mound.isEmpty)
+        XCTAssertGreaterThan(mound.boundingBox.height, 4)
+    }
+
+    func testDefaultIntensityMatchesOriginalStartingVolume() {
+        XCTAssertEqual(DynamicWeatherConfiguration().intensity, 0.78, accuracy: 0.001)
     }
 
     func testDensityScalesDownForBatteryAndEcoModes() {

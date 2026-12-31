@@ -48,7 +48,7 @@ enum DynamicWeatherLayer: String, Codable, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .behindActiveWindow: "Keeps your focused app window clear while weather falls across the desktop."
+        case .behindActiveWindow: "Treats open windows like buildings — rain, snow, and leaves stay outside, gather on top, and reset with a gentle gust."
         case .desktopOnly: "Stays behind all open windows, directly over the desktop wallpaper."
         case .aboveWindows: "Falls smoothly across the entire screen from the top edge."
         }
@@ -87,7 +87,7 @@ struct DynamicWeatherConfiguration: Codable, Equatable {
 
     var enabled = false
     var kind: DynamicWeatherKind = .rainy
-    var intensity: Double = 0.65
+    var intensity: Double = 0.78
     var syncWithLocalWeather = false
     var layer: DynamicWeatherLayer = .behindActiveWindow
     var displays: DynamicWeatherDisplays = .activeDisplay
@@ -100,7 +100,7 @@ struct DynamicWeatherConfiguration: Codable, Equatable {
     init(
         enabled: Bool = false,
         kind: DynamicWeatherKind = .rainy,
-        intensity: Double = 0.65,
+        intensity: Double = 0.78,
         syncWithLocalWeather: Bool = false,
         layer: DynamicWeatherLayer = .behindActiveWindow,
         displays: DynamicWeatherDisplays = .activeDisplay,
@@ -150,7 +150,7 @@ struct DynamicWeatherConfiguration: Codable, Equatable {
 
         if let decodedKind = try c.decodeIfPresent(DynamicWeatherKind.self, forKey: .kind) {
             kind = decodedKind
-            intensity = try c.decodeIfPresent(Double.self, forKey: .intensity) ?? 0.65
+            intensity = try c.decodeIfPresent(Double.self, forKey: .intensity) ?? 0.78
         } else if let legacy = try c.decodeIfPresent(LegacyMix.self, forKey: .mix) {
             let rain = legacy.rain ?? 0
             let snow = legacy.snow ?? 0
@@ -167,7 +167,7 @@ struct DynamicWeatherConfiguration: Codable, Equatable {
             }
         } else {
             kind = .rainy
-            intensity = try c.decodeIfPresent(Double.self, forKey: .intensity) ?? 0.65
+            intensity = try c.decodeIfPresent(Double.self, forKey: .intensity) ?? 0.78
         }
     }
 
