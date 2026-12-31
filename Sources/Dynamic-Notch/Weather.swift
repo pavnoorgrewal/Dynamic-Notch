@@ -166,6 +166,7 @@ enum WeatherError: Error, Equatable {
 final class WeatherStore: ObservableObject {
     @Published var searchText = ""
     @Published var showingSearch = false
+    var showsSearchField: Bool { showingSearch || city == nil || !results.isEmpty }
 
     typealias DataFetcher = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
@@ -736,7 +737,7 @@ struct NotchWeatherView: View {
     @FocusState private var searchFocused: Bool
 
     private var showsSearchField: Bool {
-        store.showingSearch || store.city == nil || !store.results.isEmpty
+        store.showsSearchField
     }
 
     var body: some View {

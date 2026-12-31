@@ -13,6 +13,7 @@ let accent = NotchDesign.accent
 struct DynamicNotchRoot: View {
     @ObservedObject var state: DynamicNotchState
     @ObservedObject var media: MediaStore
+    @ObservedObject var weather: WeatherStore
     let layout: DisplayLayout
     let open: () -> Void
     let close: () -> Void

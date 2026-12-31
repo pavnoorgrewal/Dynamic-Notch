@@ -172,7 +172,7 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         state.startSystemMonitoring()
         presentationObserver = Publishers.MergeMany([
             state.objectWillChange.eraseToAnyPublisher(), state.media.objectWillChange.eraseToAnyPublisher(),
-            state.timerBoard.objectWillChange.eraseToAnyPublisher(),
+            state.timerBoard.objectWillChange.eraseToAnyPublisher(), state.weather.objectWillChange.eraseToAnyPublisher(),
             state.agenda.objectWillChange.eraseToAnyPublisher(), state.advanced.objectWillChange.eraseToAnyPublisher(),
             NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).map { _ in () }.eraseToAnyPublisher()
         ])
@@ -277,7 +277,7 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         panel.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle, .stationary,
             layout.profile.fullscreen
                 ? .fullScreenAuxiliary : .fullScreenNone]
-        let root = DynamicNotchRoot(state: state, media: state.media, layout: layout,
+        let root = DynamicNotchRoot(state: state, media: state.media, weather: state.weather, layout: layout,
                             open: { [weak self] in self?.openFromCap() },
                             close: { [weak self] in self?.setExpanded(false, suppressUntilExit: true) },
                             navigate: { [weak self] page in self?.navigate(to: page) },

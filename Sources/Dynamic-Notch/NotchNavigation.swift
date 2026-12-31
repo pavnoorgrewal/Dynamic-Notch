@@ -87,7 +87,7 @@ enum NotchDetail: Hashable {
         case .soundOutput, .nowPlayingSound: CGSize(width: 424, height: 245)
         case .recentTracks, .nowPlayingHistory, .timer, .awake: CGSize(width: 376, height: 230)
         case .notes, .reminders, .workspace: CGSize(width: 488, height: 270)
-        case .weather, .systemWeather: CGSize(width: 532, height: 318)
+        case .weather, .systemWeather: CGSize(width: 532, height: 298)
         case .camera, .clipboard, .system, .systemCamera, .systemSound, .systemApps: CGSize(width: 532, height: 302)
         }
     }

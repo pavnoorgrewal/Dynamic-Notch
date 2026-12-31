@@ -98,7 +98,7 @@ struct DisplayLayout {
 
     func frame(for presentation: NotchPresentation,
                homeWidth: CGFloat? = nil, homeHeight: CGFloat? = nil,
-               dropBoxHasFiles: Bool = true, compactTimerLong: Bool = false) -> NSRect {
+               dropBoxHasFiles: Bool = true, compactTimerLong: Bool = false, detailHeight: CGFloat? = nil) -> NSRect {
         let compact: CGSize
         switch presentation {
         case .compact(let activity), .hover(let activity):
@@ -108,14 +108,14 @@ struct DisplayLayout {
         return Self.frame(for: presentation, center: center, anchor: anchor, availableWidth: availableWidth,
                    availableHeight: availableHeight, idleSize: idleSize, compactSize: compact,
                    profile: profile, homeWidth: homeWidth, homeHeight: homeHeight,
-                   dropBoxHasFiles: dropBoxHasFiles)
+                   dropBoxHasFiles: dropBoxHasFiles, detailHeight: detailHeight)
     }
 
     static func frame(for presentation: NotchPresentation, center: CGFloat, anchor: CGFloat,
                       availableWidth: CGFloat, availableHeight: CGFloat, idleSize: CGSize,
                       compactSize: CGSize, profile: DisplayProfile,
                       homeWidth: CGFloat? = nil, homeHeight: CGFloat? = nil,
-                      dropBoxHasFiles: Bool = true) -> NSRect {
+                      dropBoxHasFiles: Bool = true, detailHeight: CGFloat? = nil) -> NSRect {
         func hoverSize(_ base: CGSize) -> CGSize {
             CGSize(width: base.width + NotchInteraction.hoverWidth, height: base.height + NotchInteraction.hoverDepth)
         }
@@ -132,7 +132,7 @@ struct DisplayLayout {
                           height: hover.height + NotchInteraction.previewHeight)
         case .detail(let detail):
             size = CGSize(width: detail.size.width * profile.widthScale,
-                          height: idleSize.height + detail.size.height * profile.heightScale)
+                          height: idleSize.height + (detailHeight ?? detail.size.height) * profile.heightScale)
         case let .expanded(tab, widget):
             let home = CGSize(width: homeWidth.map { max(idleSize.width + 26, $0 + 26) } ?? 448,
                               height: homeHeight.map { $0 + NotchChrome.dockReserve + 10 } ?? 165)

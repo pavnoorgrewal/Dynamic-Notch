@@ -313,6 +313,9 @@ final class DynamicNotchState: ObservableObject {
                                                        agendaHasEvents: !agenda.upcoming.isEmpty || (!agenda.today && !agenda.events.isEmpty))
             return layout.frame(for: resolved, homeWidth: size.width, homeHeight: size.height,
                                 dropBoxHasFiles: (!files.isEmpty || preservesFilledShelfHeight) && widgetIsEnabled(.shelf))
+        case .detail(.weather), .detail(.systemWeather):
+            let needsExtraRoom = weather.showsSearchField || weather.message != nil
+            return layout.frame(for: resolved, detailHeight: needsExtraRoom ? 318 : nil)
         default:
             return layout.frame(for: resolved, compactTimerLong: compactTimerLong)
         }
