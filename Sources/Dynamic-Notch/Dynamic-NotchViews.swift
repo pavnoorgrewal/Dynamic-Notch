@@ -187,7 +187,7 @@ struct DynamicNotchRoot: View {
                         .init(color: .black.opacity(1 - amount * 0.88), location: 1)
                     ], startPoint: .top, endPoint: .bottom)
                     let cover = state.detail == .nowPlaying && playerArtwork &&
-                        state.advanced.options.artworkTint ? media.artworkPresentation : nil
+                        state.advanced.options.artworkTint ? media.displayedArtwork : nil
                     NowPlayingBackdrop(artwork: cover, cameraBand: cameraBand, reveal: reveal * 0.54)
                 }
             }
@@ -298,9 +298,9 @@ struct DynamicNotchRoot: View {
         switch state.compactActivity {
         case .playback:
             if showsArtwork {
-                NotchArtwork(image: media.artwork,
+                NotchArtwork(image: media.displayedArtwork?.image,
                              size: NotchInteraction.artworkSize, radius: 6,
-                             outgoingImage: media.outgoingArtwork, isLoading: media.artworkIsLoading)
+                             direction: media.artworkDirection, isTurning: media.artworkIsTurning)
                     .offset(x: animationReduced ? 0 : state.compactTransportFeedback.map { $0 == .previous ? -2 : 2 } ?? 0)
                     .animation(animationReduced ? nil : NotchMotion.selection, value: state.compactTransportFeedback)
                     .accessibilityHidden(true)
@@ -330,7 +330,7 @@ struct DynamicNotchRoot: View {
         case .playback:
             if showsIndicator {
                 let tint = NotchDesign.playbackTint(
-                    state.advanced.options.artworkTint ? media.artworkAccent : nil,
+                    state.advanced.options.artworkTint ? media.displayedArtwork?.accent : nil,
                     fallback: state.experience.accentColor, contrast: contrast)
                 ZStack {
                     if let feedback = state.compactTransportFeedback {

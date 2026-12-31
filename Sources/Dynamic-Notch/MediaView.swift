@@ -109,89 +109,69 @@ struct NotchArtwork: View {
     let size: CGFloat
     let radius: CGFloat
     var playing: Bool? = nil
-    var outgoingImage: NSImage?
-    var isLoading = false
+    var direction: ArtworkFlipDirection = .next
+    var isTurning = false
     @Environment(\.notchMotionReduced) private var reduceMotion
 
     var body: some View {
-        Group {
-            if reduceMotion {
-                ArtworkFace(image: isLoading ? outgoingImage : image, size: size, radius: radius)
-            } else {
-                ArtworkFlip(image: image, outgoingImage: outgoingImage, isLoading: isLoading, size: size, radius: radius)
-                    .id(outgoingImage.map(ObjectIdentifier.init))
+        let anticipation = isTurning && !reduceMotion ? direction.sign * 12 : 0
+        ZStack {
+            if let image {
+                ArtworkFace(image: image, size: size, radius: radius)
+                    .id(ObjectIdentifier(image))
+                    .transition(reduceMotion ? .identity : coverFlip)
             }
         }
         .frame(width: size, height: size)
+        .animation(reduceMotion ? nil : NotchMotion.artworkFlip, value: image.map(ObjectIdentifier.init))
+        .rotation3DEffect(.degrees(anticipation), axis: (x: 0, y: 1, z: 0), perspective: 0.22)
+        .animation(reduceMotion ? nil : NotchMotion.artworkAnticipation, value: anticipation)
         .scaleEffect(playing == false && !reduceMotion ? 0.87 : 1)
         .opacity(playing == false ? 0.79 : 1)
         .animation(reduceMotion ? nil : NotchMotion.artwork, value: playing)
     }
-}
 
-private struct ArtworkFlip: View {
-    let image: NSImage?
-    let outgoingImage: NSImage?
-    let isLoading: Bool
-    let size: CGFloat
-    let radius: CGFloat
-    @State private var progress: Double
-
-    init(image: NSImage?, outgoingImage: NSImage?, isLoading: Bool, size: CGFloat, radius: CGFloat) {
-        self.image = image
-        self.outgoingImage = outgoingImage
-        self.isLoading = isLoading
-        self.size = size
-        self.radius = radius
-        _progress = State(initialValue: isLoading ? 0 : 1)
+    private var coverFlip: AnyTransition {
+        let travel = direction.sign * size * 0.18
+        let angle = direction.sign * 88
+        return .asymmetric(
+            insertion: .modifier(active: CoverTurn(progress: 1, angle: -angle, offset: travel),
+                                 identity: CoverTurn(progress: 0, angle: -angle, offset: travel)),
+            removal: .modifier(active: CoverTurn(progress: 1, angle: angle, offset: -travel),
+                               identity: CoverTurn(progress: 0, angle: angle, offset: -travel))
+        )
     }
 
-    var body: some View {
-        ArtworkFlipFrame(progress: progress, image: image, outgoingImage: outgoingImage, size: size, radius: radius)
-            .onChange(of: isLoading, initial: true) { _, loading in
-                // Hold a partial turn while waiting so the cover never sits edge-on during a slow request.
-                withAnimation(loading ? NotchMotion.artworkFlipStart : NotchMotion.artworkFlipFinish) {
-                    progress = loading ? (outgoingImage == nil ? 0.73 : 0.29) : 1
-                }
-            }
-    }
-}
+    private struct CoverTurn: ViewModifier, Animatable {
+        var progress: Double
+        let angle: Double
+        let offset: CGFloat
 
-private struct ArtworkFlipFrame: View, Animatable {
-    var progress: Double
-    let image: NSImage?
-    let outgoingImage: NSImage?
-    let size: CGFloat
-    let radius: CGFloat
+        var animatableData: Double {
+            get { progress }
+            set { progress = newValue }
+        }
 
-    var animatableData: Double {
-        get { progress }
-        set { progress = newValue }
-    }
-
-    var body: some View {
-        let turn = min(1, max(0, progress))
-        let showsFront = turn < 0.5
-        let angle = (showsFront ? turn : turn - 1) * 180
-        ArtworkFace(image: showsFront ? outgoingImage : image, size: size, radius: radius)
-            .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), perspective: 0.28)
-            .opacity(showsFront ? 1 - turn * 0.55 : 1)
+        func body(content: Content) -> some View {
+            // Each face takes half the turn, so they meet edge-on without ghosting.
+            let turn = min(1, max(0, progress * 2))
+            return content
+                .rotation3DEffect(.degrees(angle * turn), axis: (x: 0, y: 1, z: 0), perspective: 0.22)
+                .offset(x: offset * turn)
+                .opacity(1 - turn * turn * turn)
+        }
     }
 }
 
 private struct ArtworkFace: View {
-    let image: NSImage?
+    let image: NSImage
     let size: CGFloat
     let radius: CGFloat
 
     var body: some View {
-        if let image {
-            Image(nsImage: image).resizable().scaledToFill()
-                .frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        } else {
-            Color.clear.frame(width: size, height: size)
-        }
+        Image(nsImage: image).resizable().scaledToFill()
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
 }
 
@@ -232,7 +212,7 @@ struct HomeNowPlaying: View {
     @Environment(\.notchMotionReduced) private var reduceMotion
 
     private var tint: Color {
-        NotchDesign.playbackTint(artworkTint ? media.artworkAccent : nil, fallback: baseTint, contrast: contrast)
+        NotchDesign.playbackTint(artworkTint ? media.displayedArtwork?.accent : nil, fallback: baseTint, contrast: contrast)
     }
 
     var body: some View {
@@ -309,8 +289,8 @@ struct MediaSourceArtwork: View {
 
     var body: some View {
         Button(action: media.openPlayer) {
-            NotchArtwork(image: media.artwork, size: size, radius: radius, playing: playing,
-                         outgoingImage: media.outgoingArtwork, isLoading: media.artworkIsLoading)
+            NotchArtwork(image: media.displayedArtwork?.image, size: size, radius: radius, playing: playing,
+                         direction: media.artworkDirection, isTurning: media.artworkIsTurning)
                 .contentShape(.rect(cornerRadius: radius))
         }
         .buttonStyle(.plain)

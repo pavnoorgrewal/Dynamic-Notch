@@ -89,8 +89,8 @@ enum NotchMotion {
     static let itemRemoval = AnyTransition.asymmetric(insertion: .opacity, removal: .opacity.combined(with: .scale(scale: 0.94)))
     static let hover = Animation.easeOut(duration: 0.16)
     static let artwork = Animation.smooth(duration: 0.26)
-    static let artworkFlipStart = Animation.easeOut(duration: 0.16)
-    static let artworkFlipFinish = Animation.smooth(duration: 0.24)
+    static let artworkAnticipation = Animation.smooth(duration: 0.10)
+    static let artworkFlip = Animation.smooth(duration: 0.17)
     static let press = Animation.spring(response: 0.16, dampingFraction: 0.85)
     static let navigationPointerGrace: TimeInterval = 0.40
 

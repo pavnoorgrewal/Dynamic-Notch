@@ -40,6 +40,12 @@ enum MediaCommand: String, Hashable {
     case next = "next track"
 }
 
+enum ArtworkFlipDirection {
+    case next, previous
+
+    var sign: Double { self == .next ? 1 : -1 }
+}
+
 enum MusicRepeat: String, CaseIterable {
     case off, one, all
 
@@ -96,8 +102,9 @@ final class MediaStore: ObservableObject {
         var canSeek = false
         var options: MusicPlaybackOptions?
         var artwork: MediaArtwork?
-        var outgoingArtwork: NSImage?
+        var outgoingArtwork: MediaArtwork?
         var artworkIsLoading = false
+        var artworkDirection: ArtworkFlipDirection = .next
     }
 
     @Published private var playback = Playback()
@@ -113,8 +120,14 @@ final class MediaStore: ObservableObject {
     var artworkPresentation: MediaArtwork? { playback.artwork }
     var artwork: NSImage? { artworkPresentation?.image }
     var artworkAccent: NSColor? { artworkPresentation?.accent }
-    var outgoingArtwork: NSImage? { playback.outgoingArtwork }
+    var outgoingArtwork: NSImage? { playback.outgoingArtwork?.image }
     var artworkIsLoading: Bool { playback.artworkIsLoading }
+    var displayedArtwork: MediaArtwork? { artworkPresentation ?? (artworkIsLoading ? playback.outgoingArtwork : nil) }
+    var artworkDirection: ArtworkFlipDirection { artworkPreviewDirection ?? playback.artworkDirection }
+    var artworkIsTurning: Bool { artworkPreviewDirection != nil || artworkIsLoading }
+    @Published private(set) var artworkPreviewDirection: ArtworkFlipDirection?
+    private var artworkIntent: (session: SessionKey, trackID: String, direction: ArtworkFlipDirection, deadline: TimeInterval)?
+    private var artworkPreviewTask: Task<Void, Never>?
     @Published private(set) var history: [RecentTrack]
     private var artworkRequest: (key: String, generation: UUID)?
     private var artworkDownload: URLSessionDataTask?
@@ -382,6 +395,7 @@ final class MediaStore: ObservableObject {
         pendingSignal?.cancel()
         recoveryTimer?.invalidate()
         musicArtworkWork?.cancel()
+        artworkPreviewTask?.cancel()
         for observer in playbackObservers { DistributedNotificationCenter.default().removeObserver(observer) }
     }
 
@@ -739,6 +753,7 @@ final class MediaStore: ObservableObject {
     @discardableResult
     func send(_ command: MediaCommand) -> Bool {
         guard supports(command) else { return false }
+        let accepted: Bool
         if source.browser {
             let action: BrowserInstruction.Action
             switch command {
@@ -746,9 +761,22 @@ final class MediaStore: ObservableObject {
             case .previous: action = .previous
             case .next: action = .next
             }
-            return sendBrowser(action, position: nil)
+            accepted = sendBrowser(action, position: nil)
+        } else {
+            accepted = sendAction(command.rawValue, transport: command)
         }
-        return sendAction(command.rawValue, transport: command)
+        if accepted, command != .toggle, let selectedSession, let track {
+            let direction: ArtworkFlipDirection = command == .next ? .next : .previous
+            artworkIntent = (selectedSession, track.id, direction, ProcessInfo.processInfo.systemUptime + 4)
+            artworkPreviewDirection = direction
+            artworkPreviewTask?.cancel()
+            artworkPreviewTask = Task { @MainActor [weak self] in
+                // Previous can restart the current song and never report a new track.
+                do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
+                self?.artworkPreviewDirection = nil
+            }
+        }
+        return accepted
     }
 
     func setMusicShuffle(_ enabled: Bool) {
@@ -1139,6 +1167,7 @@ final class MediaStore: ObservableObject {
                 browserReceipts.removeValue(forKey: previous)
             }
             selectedSession = nil
+            clearArtworkIntent()
             if playback.track != nil {
                 playbackRevision &+= 1
                 artworkRequest = nil
@@ -1157,6 +1186,10 @@ final class MediaStore: ObservableObject {
         }
         let interruption = interruptions[selected]
         let changed = selectedSession != selected || track?.id != session.track.id
+        let direction = artworkIntent.flatMap { intent in
+            intent.session == selected && intent.trackID == track?.id &&
+                intent.deadline >= ProcessInfo.processInfo.systemUptime ? intent.direction : nil
+        }
         let connectionChanged = isReconnecting != (interruption != nil)
         if let previous = selectedSession, previous != selected || changed {
             browserCommands.removeValue(forKey: previous)
@@ -1168,11 +1201,10 @@ final class MediaStore: ObservableObject {
         unavailableSource = nil
         if changed {
             playbackRevision &+= 1
-        }
-        if changed {
             artworkRequest = nil
             artworkDownload?.cancel()
             musicArtworkWork?.cancel()
+            clearArtworkIntent()
         }
         let displayTrack = session.track
         if interruption == nil {
@@ -1184,14 +1216,22 @@ final class MediaStore: ObservableObject {
             playback = Playback(source: selected.source, track: displayTrack, reconnecting: interruption != nil,
                                 commands: session.commands, canSeek: session.canSeek, options: session.options,
                                 artwork: changed ? nil : artworkPresentation,
-                                outgoingArtwork: changed ? artwork ?? (artworkIsLoading ? outgoingArtwork : nil) : outgoingArtwork,
-                                artworkIsLoading: changed || artworkIsLoading)
+                                outgoingArtwork: changed ? displayedArtwork : playback.outgoingArtwork,
+                                artworkIsLoading: changed || artworkIsLoading,
+                                artworkDirection: changed ? direction ?? .next : playback.artworkDirection)
         }
         if changedPlayback { NotchPerformance.signpost.emitEvent("Playback state published") }
         if interruption == nil {
             if !source.browser { remember(session.track, from: source) }
             loadArtwork(for: selected, id: session.track.id, address: session.artworkURL, browserArtwork: session.browserArtwork)
         }
+    }
+
+    private func clearArtworkIntent() {
+        artworkIntent = nil
+        artworkPreviewTask?.cancel()
+        artworkPreviewTask = nil
+        if artworkPreviewDirection != nil { artworkPreviewDirection = nil }
     }
 
     private func remember(_ track: MediaTrack, from source: MediaSource, artwork data: Data? = nil) {
@@ -1238,6 +1278,7 @@ final class MediaStore: ObservableObject {
                 var next = self.playback
                 if let image { next.artwork = MediaArtwork(image: image, palette: palette) }
                 next.artworkIsLoading = false
+                next.outgoingArtwork = nil
                 self.playback = next
                 if let data, let authoritative = self.sessions[session]?.track {
                     self.remember(authoritative, from: source, artwork: data)
@@ -1272,7 +1313,7 @@ final class MediaStore: ObservableObject {
                 apply(musicCover(id), true)
             }
             musicArtworkWork = work
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.15, execute: work)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.03, execute: work)
         }
     }
 

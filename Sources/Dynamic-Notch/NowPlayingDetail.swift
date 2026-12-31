@@ -12,7 +12,7 @@ struct NowPlayingDetail: View {
     @Environment(\.notchMotionReduced) private var reduceMotion
 
     private var tint: Color {
-        NotchDesign.playbackTint(artworkTint ? media.artworkAccent : nil, fallback: baseTint, contrast: contrast)
+        NotchDesign.playbackTint(artworkTint ? media.displayedArtwork?.accent : nil, fallback: baseTint, contrast: contrast)
     }
 
     var body: some View {

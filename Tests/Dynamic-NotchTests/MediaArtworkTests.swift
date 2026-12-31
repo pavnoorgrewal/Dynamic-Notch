@@ -71,6 +71,63 @@ final class MediaArtworkTests: XCTestCase {
         XCTAssertNil(media.outgoingArtwork)
     }
 
+    @MainActor
+    func testArtworkDirectionStartsAtSkipAndTracksLatestIntent() async throws {
+        let suite = "DynamicNotch.ArtworkDirection." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let lock = NSLock()
+        let firstSkip = DispatchSemaphore(value: 0)
+        defer { firstSkip.signal() }
+        var index = 1
+        let cover = try XCTUnwrap(makeCover(red: 0.82, blue: 0.31))
+        let store = MediaStore(defaults: defaults, running: { $0 == .music }, run: { script in
+            if script.contains("return \"ACK\"") {
+                if script.contains("next track") {
+                    _ = firstSkip.wait(timeout: .now() + 3)
+                    lock.withLock { index += 1 }
+                } else if script.contains("previous track") {
+                    lock.withLock { index = max(1, index - 1) }
+                }
+                return (0, "ACK")
+            }
+            let track = lock.withLock { index }
+            return (0, ["playing", "Track \(track)", "Artist", "0", "180", "\(track)", "", ""]
+                .joined(separator: "\u{1e}"))
+        }, musicCover: { _ in cover }, polls: false)
+
+        store.refresh()
+        await waitUntil { store.artwork != nil }
+        let initial = try XCTUnwrap(store.artwork)
+        XCTAssertTrue(store.send(.next))
+        XCTAssertEqual(store.artworkDirection, .next)
+        XCTAssertTrue(store.artworkIsTurning)
+        XCTAssertEqual(store.track?.id, "1")
+        XCTAssertTrue(store.displayedArtwork?.image === initial)
+        firstSkip.signal()
+
+        await waitUntil { store.track?.id == "2" && store.artwork != nil }
+        XCTAssertEqual(store.track?.id, "2")
+        XCTAssertEqual(store.artworkDirection, .next)
+        XCTAssertFalse(store.artworkIsTurning)
+        XCTAssertTrue(store.send(.previous))
+        XCTAssertEqual(store.artworkDirection, .previous)
+        XCTAssertTrue(store.artworkIsTurning)
+        await waitUntil { store.track?.id == "1" && store.artwork != nil }
+        XCTAssertEqual(store.track?.id, "1")
+        XCTAssertEqual(store.artworkDirection, .previous)
+        XCTAssertFalse(store.artworkIsTurning)
+
+        firstSkip.signal()
+        XCTAssertTrue(store.send(.next))
+        XCTAssertTrue(store.send(.previous))
+        XCTAssertEqual(store.artworkPreviewDirection, .previous)
+        await waitUntil { !store.artworkIsTurning }
+        XCTAssertEqual(store.track?.id, "1")
+        XCTAssertFalse(store.artworkIsTurning)
+        XCTAssertNotNil(store.displayedArtwork)
+    }
+
     func testRepeatCyclesThroughSupportedModes() {
         XCTAssertEqual(MusicRepeat.off.next, .all)
         XCTAssertEqual(MusicRepeat.all.next, .one)
