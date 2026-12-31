@@ -355,6 +355,7 @@ struct CalendarMonthGrid: View {
     let onSelectDate: (Date) -> Void
     let onShiftMonth: (Int) -> Void
     var onJumpToday: (() -> Void)? = nil
+    var onMonthTap: (() -> Void)? = nil
     @Namespace private var daySelection
     @Environment(\.notchMotionReduced) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -392,14 +393,7 @@ struct CalendarMonthGrid: View {
                     onShiftMonth(1)
                 }
                 .frame(width: chevronSize, height: chevronSize)
-                Text(monthTitle)
-                    .font(.system(size: compact ? 10.5 : 12, weight: .bold))
-                    .monospacedDigit()
-                    .foregroundStyle(CalendarStyle.red)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .frame(width: labelWidth, alignment: .trailing)
-                    .accessibilityLabel(displayedMonth.formatted(.dateTime.month(.wide).year()))
+                monthHeading(monthTitle, width: labelWidth, height: compact ? 16 : 24)
             }
             .frame(height: compact ? 16 : 24)
 
@@ -437,6 +431,27 @@ struct CalendarMonthGrid: View {
             }
             .animation(reduceMotion ? nil : NotchMotion.monthSwitch, value: monthKey)
             .animation(reduceMotion ? nil : NotchMotion.selection, value: selectedDate)
+        }
+    }
+
+    @ViewBuilder private func monthHeading(_ title: String, width: CGFloat, height: CGFloat) -> some View {
+        let spokenMonth = displayedMonth.formatted(.dateTime.month(.wide).year())
+        let label = Text(title)
+            .font(.system(size: compact ? 10.5 : 12, weight: .bold))
+            .monospacedDigit()
+            .foregroundStyle(CalendarStyle.red)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .frame(width: width, height: height, alignment: .trailing)
+
+        if let onMonthTap {
+            Button(action: onMonthTap) { label.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .help("Open Calendar")
+                .accessibilityLabel(spokenMonth)
+                .accessibilityHint("Opens Calendar")
+        } else {
+            label.accessibilityLabel(spokenMonth)
         }
     }
 

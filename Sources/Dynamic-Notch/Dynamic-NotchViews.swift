@@ -547,15 +547,17 @@ struct NotchDock: View {
 
 struct NotchButtonStyle: ButtonStyle {
     var radius: CGFloat = NotchDesign.controlRadius
+    var showsHover = true
 
     func makeBody(configuration: Configuration) -> some View {
-        Feedback(label: configuration.label, pressed: configuration.isPressed, radius: radius)
+        Feedback(label: configuration.label, pressed: configuration.isPressed, radius: radius, showsHover: showsHover)
     }
 
     private struct Feedback<Label: View>: View {
         let label: Label
         let pressed: Bool
         let radius: CGFloat
+        let showsHover: Bool
         @State private var hovering = false
         @Environment(\.isEnabled) private var enabled
         @Environment(\.notchMotionReduced) private var reducedMotion
@@ -570,7 +572,7 @@ struct NotchButtonStyle: ButtonStyle {
                 .background(.white.opacity(feedback), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
                 .opacity(enabled ? 1 : 0.46)
                 .scaleEffect(enabled && pressed && !reducedMotion ? 0.97 : 1)
-                .onHover { hovering = $0 }
+                .onHover { if showsHover { hovering = $0 } }
                 .animation(reducedMotion ? nil : NotchMotion.hover, value: hovering)
                 .animation(reducedMotion ? nil : NotchMotion.press, value: pressed)
         }

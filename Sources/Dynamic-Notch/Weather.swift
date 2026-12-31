@@ -132,27 +132,6 @@ struct WeatherCondition: Equatable {
         }
     }
 
-    var surfaceTint: Color {
-        switch code {
-        case 0:
-            isDay ? Color(red: 0.96, green: 0.69, blue: 0.22) : Color(red: 0.24, green: 0.29, blue: 0.62)
-        case 1, 2:
-            isDay ? Color(red: 0.36, green: 0.56, blue: 0.86) : Color(red: 0.23, green: 0.30, blue: 0.56)
-        case 3:
-            Color(red: 0.42, green: 0.48, blue: 0.58)
-        case 45, 48:
-            Color(red: 0.46, green: 0.49, blue: 0.54)
-        case 51...67, 80...82:
-            Color(red: 0.22, green: 0.48, blue: 0.82)
-        case 71...77, 85, 86:
-            Color(red: 0.56, green: 0.72, blue: 0.88)
-        case 95...99:
-            Color(red: 0.34, green: 0.28, blue: 0.72)
-        default:
-            Color(red: 0.42, green: 0.48, blue: 0.58)
-        }
-    }
-
     var usesPaletteRendering: Bool {
         switch code {
         case 1, 2, 51...67, 80...82, 95...99: true
@@ -1004,8 +983,7 @@ struct NotchWeatherView: View {
             }
         }
         .padding(10)
-        .background(current.condition.surfaceTint.opacity(0.14),
-                    in: RoundedRectangle(cornerRadius: NotchDesign.cardRadius, style: .continuous))
+        .dynamicNotchCard()
     }
 
     private var hourlyStrip: some View {

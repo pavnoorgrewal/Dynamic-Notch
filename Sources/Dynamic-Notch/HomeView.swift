@@ -362,7 +362,8 @@ private struct HomeCalendar: View {
                     withAnimation(reduceMotion ? nil : NotchMotion.selection) {
                         agenda.goToToday()
                     }
-                }
+                },
+                onMonthTap: open
             )
             .frame(width: monthWidth, alignment: .topLeading)
             .frame(maxHeight: .infinity, alignment: .topLeading)
@@ -388,11 +389,9 @@ private struct SmallWeather: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background((weather.current?.condition.surfaceTint ?? NotchDesign.weather).opacity(0.15),
-                        in: RoundedRectangle(cornerRadius: 11, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
-        .buttonStyle(NotchButtonStyle(radius: 11))
+        .buttonStyle(NotchButtonStyle(radius: 11, showsHover: false))
         .accessibilityLabel(weather.city?.name ?? "Weather")
         .accessibilityValue(weather.accessibilitySummary)
     }
@@ -402,85 +401,77 @@ private struct HomeWeather: View {
     @ObservedObject var weather: WeatherStore
     let open: () -> Void
 
-    private var tint: Color {
-        weather.current?.condition.surfaceTint ?? NotchDesign.weather
-    }
-
     var body: some View {
         Button(action: open) {
-            ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: NotchDesign.cardRadius, style: .continuous)
-                    .fill(tint.opacity(0.15))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "location.fill")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(weather.current?.condition.primaryColor ?? .white.opacity(0.65))
-                        Text(weather.city?.name ?? "Weather")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.95))
-                            .lineLimit(1)
-                        Spacer(minLength: 2)
-                        if weather.isForecastStale {
-                            Image(systemName: "clock").font(NotchDesign.symbol).foregroundStyle(muted)
-                                .accessibilityHidden(true)
-                        }
-                        if let current = weather.current {
-                            WeatherSymbolView(condition: current.condition, size: 15)
-                        } else {
-                            Image(systemName: "cloud.sun.fill")
-                                .symbolRenderingMode(.palette)
-                                .foregroundStyle(.white.opacity(0.88), Color(red: 1.0, green: 0.78, blue: 0.28))
-                                .font(.system(size: 14))
-                        }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Image(systemName: "location.fill")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(weather.current?.condition.primaryColor ?? .white.opacity(0.65))
+                    Text(weather.city?.name ?? "Weather")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.95))
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    if weather.isForecastStale {
+                        Image(systemName: "clock").font(NotchDesign.symbol).foregroundStyle(muted)
+                            .accessibilityHidden(true)
                     }
-
                     if let current = weather.current {
-                        Spacer(minLength: 0)
-                        Text(weather.formatTemperature(celsius: current.temperatureCelsius))
-                            .font(.system(size: 26, weight: .light, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(current.condition.title)
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.78))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.78)
-                            if let range = weather.temperatureRange {
-                                Text(range)
-                                    .font(.system(size: 9.5, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.68))
-                                    .monospacedDigit()
-                                    .lineLimit(1)
-                            }
-                        }
-                    } else if weather.busy {
-                        Spacer(minLength: 0)
-                        HStack(spacing: 5) {
-                            ProgressView().controlSize(.mini)
-                            Text("Updating…")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.white.opacity(0.65))
-                        }
-                        Spacer(minLength: 0)
+                        WeatherSymbolView(condition: current.condition, size: 15)
                     } else {
-                        Spacer(minLength: 0)
-                        Text(weather.city == nil ? "Choose a city" : "Weather unavailable")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.72))
-                            .lineLimit(1)
+                        Image(systemName: "cloud.sun.fill")
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.white.opacity(0.88), Color(red: 1.0, green: 0.78, blue: 0.28))
+                            .font(.system(size: 14))
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
+
+                if let current = weather.current {
+                    Spacer(minLength: 0)
+                    Text(weather.formatTemperature(celsius: current.temperatureCelsius))
+                        .font(.system(size: 26, weight: .light, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(current.condition.title)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.78))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.78)
+                        if let range = weather.temperatureRange {
+                            Text(range)
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.68))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        }
+                    }
+                } else if weather.busy {
+                    Spacer(minLength: 0)
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini)
+                        Text("Updating…")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.white.opacity(0.65))
+                    }
+                    Spacer(minLength: 0)
+                } else {
+                    Spacer(minLength: 0)
+                    Text(weather.city == nil ? "Choose a city" : "Weather unavailable")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.72))
+                        .lineLimit(1)
+                }
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .contentShape(RoundedRectangle(cornerRadius: NotchDesign.cardRadius, style: .continuous))
         }
-        .buttonStyle(NotchButtonStyle(radius: NotchDesign.cardRadius))
+        .buttonStyle(NotchButtonStyle(radius: NotchDesign.cardRadius, showsHover: false))
         .help(weather.city.map { "Weather for \($0.label)" } ?? "Open Weather")
         .accessibilityLabel(weather.city?.name ?? "Weather")
         .accessibilityValue(weather.accessibilitySummary)
