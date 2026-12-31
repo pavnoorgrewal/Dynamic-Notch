@@ -299,7 +299,8 @@ struct DynamicNotchRoot: View {
         case .playback:
             if showsArtwork {
                 NotchArtwork(image: media.artwork,
-                             size: NotchInteraction.artworkSize, radius: 6)
+                             size: NotchInteraction.artworkSize, radius: 6,
+                             outgoingImage: media.outgoingArtwork, isLoading: media.artworkIsLoading)
                     .offset(x: animationReduced ? 0 : state.compactTransportFeedback.map { $0 == .previous ? -2 : 2 } ?? 0)
                     .animation(animationReduced ? nil : NotchMotion.selection, value: state.compactTransportFeedback)
                     .accessibilityHidden(true)

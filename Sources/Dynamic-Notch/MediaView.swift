@@ -109,30 +109,89 @@ struct NotchArtwork: View {
     let size: CGFloat
     let radius: CGFloat
     var playing: Bool? = nil
+    var outgoingImage: NSImage?
+    var isLoading = false
     @Environment(\.notchMotionReduced) private var reduceMotion
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .fill(LinearGradient(colors: [Color(white: 0.18), Color(white: 0.09)],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-            if let image {
-                Image(nsImage: image).resizable().scaledToFill()
-                    .frame(width: size, height: size)
-                    .id(ObjectIdentifier(image))
-                    .transition(reduceMotion ? .identity : .asymmetric(insertion: .opacity, removal: .identity))
+        Group {
+            if reduceMotion {
+                ArtworkFace(image: isLoading ? outgoingImage : image, size: size, radius: radius)
             } else {
-                Image(systemName: "music.note")
-                    .font(.system(size: size * 0.26, weight: .medium)).foregroundStyle(muted)
-                    .transition(reduceMotion ? .identity : .opacity)
+                ArtworkFlip(image: image, outgoingImage: outgoingImage, isLoading: isLoading, size: size, radius: radius)
+                    .id(outgoingImage.map(ObjectIdentifier.init))
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .animation(reduceMotion ? nil : NotchMotion.artwork, value: image.map(ObjectIdentifier.init))
         .scaleEffect(playing == false && !reduceMotion ? 0.87 : 1)
         .opacity(playing == false ? 0.79 : 1)
         .animation(reduceMotion ? nil : NotchMotion.artwork, value: playing)
+    }
+}
+
+private struct ArtworkFlip: View {
+    let image: NSImage?
+    let outgoingImage: NSImage?
+    let isLoading: Bool
+    let size: CGFloat
+    let radius: CGFloat
+    @State private var progress: Double
+
+    init(image: NSImage?, outgoingImage: NSImage?, isLoading: Bool, size: CGFloat, radius: CGFloat) {
+        self.image = image
+        self.outgoingImage = outgoingImage
+        self.isLoading = isLoading
+        self.size = size
+        self.radius = radius
+        _progress = State(initialValue: isLoading ? 0 : 1)
+    }
+
+    var body: some View {
+        ArtworkFlipFrame(progress: progress, image: image, outgoingImage: outgoingImage, size: size, radius: radius)
+            .onChange(of: isLoading, initial: true) { _, loading in
+                // Hold a partial turn while waiting so the cover never sits edge-on during a slow request.
+                withAnimation(loading ? NotchMotion.artworkFlipStart : NotchMotion.artworkFlipFinish) {
+                    progress = loading ? (outgoingImage == nil ? 0.73 : 0.29) : 1
+                }
+            }
+    }
+}
+
+private struct ArtworkFlipFrame: View, Animatable {
+    var progress: Double
+    let image: NSImage?
+    let outgoingImage: NSImage?
+    let size: CGFloat
+    let radius: CGFloat
+
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    var body: some View {
+        let turn = min(1, max(0, progress))
+        let showsFront = turn < 0.5
+        let angle = (showsFront ? turn : turn - 1) * 180
+        ArtworkFace(image: showsFront ? outgoingImage : image, size: size, radius: radius)
+            .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), perspective: 0.28)
+            .opacity(showsFront ? 1 - turn * 0.55 : 1)
+    }
+}
+
+private struct ArtworkFace: View {
+    let image: NSImage?
+    let size: CGFloat
+    let radius: CGFloat
+
+    var body: some View {
+        if let image {
+            Image(nsImage: image).resizable().scaledToFill()
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        } else {
+            Color.clear.frame(width: size, height: size)
+        }
     }
 }
 
@@ -250,7 +309,8 @@ struct MediaSourceArtwork: View {
 
     var body: some View {
         Button(action: media.openPlayer) {
-            NotchArtwork(image: media.artwork, size: size, radius: radius, playing: playing)
+            NotchArtwork(image: media.artwork, size: size, radius: radius, playing: playing,
+                         outgoingImage: media.outgoingArtwork, isLoading: media.artworkIsLoading)
                 .contentShape(.rect(cornerRadius: radius))
         }
         .buttonStyle(.plain)

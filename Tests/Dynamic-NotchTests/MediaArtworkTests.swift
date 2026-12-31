@@ -4,7 +4,7 @@ import XCTest
 
 final class MediaArtworkTests: XCTestCase {
     @MainActor
-    func testCoverClearsOnTrackChangeAndLateArtworkIsIgnored() async throws {
+    func testOutgoingCoverDuringLoadingAndLateArtworkIsIgnored() async throws {
         let suite = "DynamicNotch.Artwork." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -41,13 +41,19 @@ final class MediaArtworkTests: XCTestCase {
         await waitUntil { lock.withLock { requests.contains("slow") } }
         XCTAssertEqual(media.track?.id, "slow")
         XCTAssertNil(media.artwork)
+        XCTAssertNil(media.artworkAccent)
+        XCTAssertTrue(media.artworkIsLoading)
+        XCTAssertTrue(media.outgoingArtwork === first)
 
         lock.withLock { selection = "replacement" }
         media.refresh()
+        await waitUntil { media.track?.id == "replacement" }
+        XCTAssertTrue(media.outgoingArtwork === first)
         await waitUntil { media.artwork != nil && media.artwork !== first }
         let replacement = try XCTUnwrap(media.artwork)
         XCTAssertFalse(replacement === first)
         XCTAssertNotEqual(media.artworkAccent, firstAccent)
+        XCTAssertFalse(media.artworkIsLoading)
 
         delayedCover.signal()
         try await Task.sleep(for: .milliseconds(100))
@@ -55,9 +61,14 @@ final class MediaArtworkTests: XCTestCase {
 
         lock.withLock { selection = "missing" }
         media.refresh()
-        await waitUntil { media.track?.id == "missing" && media.artwork == nil }
+        await waitUntil { media.track?.id == "missing" && !media.artworkIsLoading }
         XCTAssertNil(media.artwork)
         XCTAssertNil(media.artworkPresentation)
+
+        lock.withLock { selection = "also-missing" }
+        media.refresh()
+        await waitUntil { media.track?.id == "also-missing" }
+        XCTAssertNil(media.outgoingArtwork)
     }
 
     func testRepeatCyclesThroughSupportedModes() {

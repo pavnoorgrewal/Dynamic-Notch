@@ -96,6 +96,8 @@ final class MediaStore: ObservableObject {
         var canSeek = false
         var options: MusicPlaybackOptions?
         var artwork: MediaArtwork?
+        var outgoingArtwork: NSImage?
+        var artworkIsLoading = false
     }
 
     @Published private var playback = Playback()
@@ -111,6 +113,8 @@ final class MediaStore: ObservableObject {
     var artworkPresentation: MediaArtwork? { playback.artwork }
     var artwork: NSImage? { artworkPresentation?.image }
     var artworkAccent: NSColor? { artworkPresentation?.accent }
+    var outgoingArtwork: NSImage? { playback.outgoingArtwork }
+    var artworkIsLoading: Bool { playback.artworkIsLoading }
     @Published private(set) var history: [RecentTrack]
     private var artworkRequest: (key: String, generation: UUID)?
     private var artworkDownload: URLSessionDataTask?
@@ -1179,7 +1183,9 @@ final class MediaStore: ObservableObject {
             playback.canSeek != session.canSeek || musicOptions != session.options {
             playback = Playback(source: selected.source, track: displayTrack, reconnecting: interruption != nil,
                                 commands: session.commands, canSeek: session.canSeek, options: session.options,
-                                artwork: changed ? nil : artworkPresentation)
+                                artwork: changed ? nil : artworkPresentation,
+                                outgoingArtwork: changed ? artwork ?? (artworkIsLoading ? outgoingArtwork : nil) : outgoingArtwork,
+                                artworkIsLoading: changed || artworkIsLoading)
         }
         if changedPlayback { NotchPerformance.signpost.emitEvent("Playback state published") }
         if interruption == nil {
@@ -1229,9 +1235,10 @@ final class MediaStore: ObservableObject {
             DispatchQueue.main.async {
                 guard let self, self.artworkRequest?.generation == generation,
                       self.selectedSession == session, let track = self.track, track.id == id else { return }
-                if image != nil || self.artworkPresentation != nil {
-                    self.playback.artwork = image.map { MediaArtwork(image: $0, palette: palette) }
-                }
+                var next = self.playback
+                if let image { next.artwork = MediaArtwork(image: image, palette: palette) }
+                next.artworkIsLoading = false
+                self.playback = next
                 if let data, let authoritative = self.sessions[session]?.track {
                     self.remember(authoritative, from: source, artwork: data)
                 }
