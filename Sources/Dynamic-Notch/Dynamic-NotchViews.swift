@@ -109,12 +109,16 @@ struct DynamicNotchRoot: View {
                     if dropBoxHeaderInCap {
                         dropBoxCapHeader(contentOpacity: chrome.contentReveal, interactive: canInteract)
                     }
-                    IconAction("Settings", icon: "gearshape", diameter: 22, action: settings)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                        .padding(.top, 4).padding(.trailing, 14)
-                        .opacity(contentReveal)
-                        .allowsHitTesting(canInteract)
-                        .accessibilityHidden(!canInteract)
+                    IconAction(state.detail == .dynamicWeather ? "Dynamic Weather Settings" : "Settings",
+                               icon: "gearshape", diameter: 22) {
+                        if state.detail == .dynamicWeather { widgetSettings(.dynamicWeather) }
+                        else { settings() }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(.top, 4).padding(.trailing, 14)
+                    .opacity(contentReveal)
+                    .allowsHitTesting(canInteract)
+                    .accessibilityHidden(!canInteract)
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)

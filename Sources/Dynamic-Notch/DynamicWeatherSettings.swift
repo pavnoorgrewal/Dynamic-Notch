@@ -9,6 +9,14 @@ enum DynamicWeatherKind: String, Codable, CaseIterable, Identifiable {
 
     var id: Self { self }
 
+    var title: String {
+        switch self {
+        case .rainy: "Rain"
+        case .snowy: "Snow"
+        case .autumn: "Autumn"
+        }
+    }
+
     var symbol: String {
         switch self {
         case .rainy: "cloud.rain.fill"
@@ -25,13 +33,13 @@ enum DynamicWeatherKind: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    /// Maps real Open-Meteo conditions to the three supported weather types (or nil when dry/clear).
+    /// Maps Open-Meteo's precipitation codes to the matching desktop effect.
     static func from(condition: WeatherCondition?) -> Self? {
         guard let condition else { return nil }
         switch condition.code {
-        case 51...67, 80...82, 95...99:
+        case 51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99:
             return .rainy
-        case 71...77, 85, 86:
+        case 71, 73, 75, 77, 85, 86:
             return .snowy
         default:
             return nil
@@ -46,9 +54,11 @@ enum DynamicWeatherLayer: String, Codable, CaseIterable, Identifiable {
 
     var id: Self { self }
 
+    var title: String { self == .behindActiveWindow ? "Around Windows" : rawValue }
+
     var detail: String {
         switch self {
-        case .behindActiveWindow: "Treats open windows like buildings — rain, snow, and leaves stay outside, gather on top, and reset with a gentle gust."
+        case .behindActiveWindow: "Weather gathers along exposed window edges and moves with the windows."
         case .desktopOnly: "Stays behind all open windows, directly over the desktop wallpaper."
         case .aboveWindows: "Falls smoothly across the entire screen from the top edge."
         }
@@ -70,7 +80,7 @@ enum DynamicWeatherPerformance: String, Codable, CaseIterable, Identifiable {
 
     var id: Self { self }
 
-    /// Multiplier for GPU emitter birth rates so battery and Eco modes render fewer particles effortlessly.
+    /// Scale particle density for each power mode.
     func densityScale(onBattery: Bool, lowPowerMode: Bool) -> Double {
         switch self {
         case .eco: 0.42
@@ -213,6 +223,36 @@ struct DynamicWeatherConfiguration: Codable, Equatable {
     }
 }
 
+enum DynamicWeatherMode: String, CaseIterable, Identifiable {
+    case off = "Off", forecast = "Follow Forecast", manual = "Manual"
+
+    var id: Self { self }
+}
+
+struct DynamicWeatherAtmosphere: Equatable {
+    var intensityScale = 1.0
+    var wind = 0.16
+    var daylight = true
+
+    init() {}
+
+    init(current: WeatherStore.Current, kind: DynamicWeatherKind) {
+        let rate = kind == .snowy ? current.snowfallCentimeters : current.rainMillimeters
+        if let rate, rate.isFinite, rate > 0 {
+            let reference = kind == .snowy ? 0.45 : 2.0
+            intensityScale = min(1.3, max(0.37, 0.55 + 0.55 * sqrt(rate / reference)))
+        }
+        if let direction = current.windDirectionDegrees, direction.isFinite {
+            let speed = max(current.windSpeedKmh ?? 0, (current.windGustKmh ?? 0) * 0.62)
+            if speed.isFinite {
+                // Open-Meteo gives the direction wind comes from, measured clockwise from north.
+                wind = -sin(direction * .pi / 180) * min(0.8, max(0, speed / 52))
+            }
+        }
+        daylight = current.isDay
+    }
+}
+
 @MainActor
 final class DynamicWeatherStore: ObservableObject {
     @Published var configuration: DynamicWeatherConfiguration {
@@ -229,33 +269,65 @@ final class DynamicWeatherStore: ObservableObject {
                 return
             }
             configuration.save(to: defaults)
+            if configuration.syncWithLocalWeather != oldValue.syncWithLocalWeather
+                || configuration.enabled != oldValue.enabled {
+                updateForecastRequests()
+            }
             recomputeActiveKind()
         }
     }
 
     @Published private(set) var activeKind: DynamicWeatherKind?
+    @Published private(set) var atmosphere = DynamicWeatherAtmosphere()
+    @Published private(set) var forecastStatus = ""
     @Published var runtimePauseReason: String?
+    @Published var presentationPaused = false {
+        didSet { if oldValue != presentationPaused { updateForecastRequests() } }
+    }
 
     private let defaults: UserDefaults
     private weak var weather: WeatherStore?
     private var weatherCancellable: AnyCancellable?
+    private var forecastRefreshTask: Task<Void, Never>?
+
+    deinit { forecastRefreshTask?.cancel() }
 
     init(defaults: UserDefaults = .standard, weather: WeatherStore? = nil) {
         self.defaults = defaults
         self.weather = weather
         self.configuration = DynamicWeatherConfiguration.load(from: defaults)
         if let weather {
-            weatherCancellable = weather.$current
+            weatherCancellable = weather.objectWillChange
                 .receive(on: RunLoop.main)
                 .sink { [weak self] _ in
                     self?.recomputeActiveKind()
                 }
         }
         recomputeActiveKind()
+        updateForecastRequests()
     }
 
+    var mode: DynamicWeatherMode {
+        guard configuration.enabled else { return .off }
+        return configuration.syncWithLocalWeather ? .forecast : .manual
+    }
+
+    func setMode(_ mode: DynamicWeatherMode) {
+        switch mode {
+        case .off: turnOff()
+        case .forecast:
+            var next = configuration
+            next.enabled = true
+            next.syncWithLocalWeather = true
+            configuration = next
+        case .manual: select(kind: configuration.kind)
+        }
+    }
+
+    var needsForecastLocation: Bool { mode == .forecast && weather?.city == nil }
+
     var isActive: Bool {
-        activeKind != nil && runtimePauseReason == nil
+        activeKind != nil && runtimePauseReason == nil && !presentationPaused
     }
 
     var selectedManualKind: DynamicWeatherKind? {
@@ -263,21 +335,61 @@ final class DynamicWeatherStore: ObservableObject {
     }
 
     var statusSummary: String {
-        if let runtimePauseReason { return runtimePauseReason }
         if !configuration.enabled { return "Off" }
-        if configuration.syncWithLocalWeather {
-            guard let city = weather?.city else { return "Waiting for city" }
-            guard let current = weather?.current else { return "Syncing \(city.name)" }
-            if let mapped = DynamicWeatherKind.from(condition: current.condition) {
-                return "\(mapped.rawValue) (\(city.name))"
-            }
-            return "Clear in \(city.name)"
-        }
-        return configuration.kind.rawValue
+        if presentationPaused { return "Paused for screen sharing" }
+        if let runtimePauseReason { return runtimePauseReason }
+        if configuration.intensity <= 0.01 { return "Intensity is zero" }
+        return mode == .forecast ? forecastStatus : "Manual \(configuration.kind.title)"
     }
 
-    func recomputeActiveKind() {
-        activeKind = configuration.resolvedKind(for: weather?.current?.condition)
+    func refreshForecast() {
+        guard mode == .forecast, !presentationPaused, runtimePauseReason == nil else { return }
+        weather?.refresh()
+        recomputeActiveKind()
+    }
+
+    private func updateForecastRequests() {
+        forecastRefreshTask?.cancel()
+        forecastRefreshTask = nil
+        guard mode == .forecast, !presentationPaused, weather != nil else { return }
+        forecastRefreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.refreshForecast()
+                do { try await Task.sleep(for: .seconds(60)) }
+                catch { return }
+            }
+        }
+    }
+
+    private func recomputeActiveKind() {
+        let kind: DynamicWeatherKind?
+        var conditions = DynamicWeatherAtmosphere()
+        let status: String
+        if mode == .forecast {
+            switch (weather?.city, weather?.current) {
+            case (nil, _):
+                kind = nil
+                status = "Choose a forecast city"
+            case (let city?, nil):
+                kind = nil
+                status = weather?.error == nil ? "Checking \(city.name)…" : "Forecast unavailable · \(city.name)"
+            case (let city?, let current?):
+                if weather?.canDriveDesktopWeather != true {
+                    kind = nil
+                    status = "Waiting for a fresh forecast · \(city.name)"
+                } else {
+                    kind = configuration.resolvedKind(for: current.condition)
+                    if let kind { conditions = DynamicWeatherAtmosphere(current: current, kind: kind) }
+                    status = "\(kind?.title ?? current.condition.title) · \(city.name)"
+                }
+            }
+        } else {
+            kind = configuration.resolvedKind(for: nil)
+            status = ""
+        }
+        if activeKind != kind { activeKind = kind }
+        if atmosphere != conditions { atmosphere = conditions }
+        if forecastStatus != status { forecastStatus = status }
     }
 
     func syncFromDefaults() {
@@ -306,14 +418,7 @@ final class DynamicWeatherStore: ObservableObject {
     }
 
     func toggleSync() {
-        var next = configuration
-        if next.enabled && next.syncWithLocalWeather {
-            next.enabled = false
-        } else {
-            next.enabled = true
-            next.syncWithLocalWeather = true
-        }
-        configuration = next
+        setMode(mode == .forecast ? .off : .forecast)
     }
 
     func reset() {

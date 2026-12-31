@@ -21,7 +21,6 @@ enum DynamicWeatherSprites {
     // Delicate water sprites for building roof puddles, side-edge sliding beads, and micro-splashes.
     static let waterBead: CGImage = makeWaterBead(width: 8, height: 26)
     static let waterSplash: CGImage = makeSoftDisc(diameter: 8, coreAlpha: 0.72, innerStop: 0.30)
-    static let waterPuddle: CGImage = makeWaterPuddle(width: 120, height: 14)
 
     static let autumnLeaves: [LeafSprite] = [
         LeafSprite(image: makeLeaf(kind: .maple, base: NSColor(red: 0.80, green: 0.23, blue: 0.15, alpha: 1),
@@ -266,44 +265,6 @@ enum DynamicWeatherSprites {
             // Crisp micro-specular gleam inside the rounded droplet head.
             ctx.setFillColor(NSColor(white: 1.0, alpha: 0.78).cgColor)
             ctx.fillEllipse(in: CGRect(x: midX - r * 0.48, y: r * 0.9, width: 1.7, height: 2.3))
-        }
-    }
-
-    private static func makeWaterPuddle(width: Int, height: Int) -> CGImage {
-        makeBitmap(width: width, height: height) { ctx in
-            let cs = CGColorSpaceCreateDeviceRGB()
-            let w = CGFloat(width)
-            let h = CGFloat(height)
-            // Soft organic shallow meniscus dome tapering transparently to zero at both left/right edges (no hard bar!).
-            let path = CGMutablePath()
-            path.move(to: CGPoint(x: 4, y: 1))
-            path.addQuadCurve(to: CGPoint(x: w * 0.28, y: h * 0.56), control: CGPoint(x: w * 0.12, y: h * 0.52))
-            path.addQuadCurve(to: CGPoint(x: w * 0.62, y: h * 0.48), control: CGPoint(x: w * 0.45, y: h * 0.68))
-            path.addQuadCurve(to: CGPoint(x: w - 4, y: 1), control: CGPoint(x: w * 0.84, y: h * 0.58))
-            path.closeSubpath()
-
-            ctx.saveGState()
-            ctx.addPath(path)
-            ctx.clip()
-            let colors = [
-                NSColor(red: 0.74, green: 0.87, blue: 1.0, alpha: 0.0).cgColor,
-                NSColor(red: 0.76, green: 0.88, blue: 1.0, alpha: 0.34).cgColor,
-                NSColor(red: 0.84, green: 0.93, blue: 1.0, alpha: 0.42).cgColor,
-                NSColor(red: 0.74, green: 0.87, blue: 1.0, alpha: 0.30).cgColor,
-                NSColor(red: 0.74, green: 0.87, blue: 1.0, alpha: 0.0).cgColor
-            ] as CFArray
-            if let gradient = CGGradient(colorsSpace: cs, colors: colors, locations: [0.0, 0.20, 0.50, 0.80, 1.0]) {
-                ctx.drawLinearGradient(gradient, start: CGPoint(x: 0, y: 0), end: CGPoint(x: w, y: 0), options: [])
-            }
-            ctx.restoreGState()
-
-            // Subtle specular highlight arcs along the curved top meniscus.
-            ctx.setStrokeColor(NSColor(white: 1.0, alpha: 0.38).cgColor)
-            ctx.setLineCap(.round)
-            ctx.setLineWidth(1.0)
-            ctx.move(to: CGPoint(x: w * 0.26, y: h * 0.42))
-            ctx.addQuadCurve(to: CGPoint(x: w * 0.48, y: h * 0.47), control: CGPoint(x: w * 0.37, y: h * 0.56))
-            ctx.strokePath()
         }
     }
 }

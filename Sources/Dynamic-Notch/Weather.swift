@@ -199,6 +199,10 @@ final class WeatherStore: ObservableObject {
         let apparentCelsius: Double
         let humidityPercent: Int?
         let windSpeedKmh: Double?
+        let windDirectionDegrees: Double?
+        let windGustKmh: Double?
+        let rainMillimeters: Double?
+        let snowfallCentimeters: Double?
         let weatherCode: Int
         let isDay: Bool
 
@@ -207,16 +211,26 @@ final class WeatherStore: ObservableObject {
             case apparentCelsius = "apparent_temperature"
             case humidityPercent = "relative_humidity_2m"
             case windSpeedKmh = "wind_speed_10m"
+            case windDirectionDegrees = "wind_direction_10m"
+            case windGustKmh = "wind_gusts_10m"
+            case rain = "rain"
+            case showers = "showers"
+            case snowfallCentimeters = "snowfall"
             case weatherCode = "weather_code"
             case isDay = "is_day"
         }
 
         init(temperatureCelsius: Double, apparentCelsius: Double, humidityPercent: Int? = nil,
-             windSpeedKmh: Double? = nil, weatherCode: Int, isDay: Bool) {
+             windSpeedKmh: Double? = nil, windDirectionDegrees: Double? = nil, windGustKmh: Double? = nil,
+             rainMillimeters: Double? = nil, snowfallCentimeters: Double? = nil, weatherCode: Int, isDay: Bool) {
             self.temperatureCelsius = temperatureCelsius
             self.apparentCelsius = apparentCelsius
             self.humidityPercent = humidityPercent
             self.windSpeedKmh = windSpeedKmh
+            self.windDirectionDegrees = windDirectionDegrees
+            self.windGustKmh = windGustKmh
+            self.rainMillimeters = rainMillimeters
+            self.snowfallCentimeters = snowfallCentimeters
             self.weatherCode = weatherCode
             self.isDay = isDay
         }
@@ -227,6 +241,12 @@ final class WeatherStore: ObservableObject {
             apparentCelsius = try container.decodeIfPresent(Double.self, forKey: .apparentCelsius) ?? temperatureCelsius
             humidityPercent = try container.decodeIfPresent(Int.self, forKey: .humidityPercent)
             windSpeedKmh = try container.decodeIfPresent(Double.self, forKey: .windSpeedKmh)
+            windDirectionDegrees = try container.decodeIfPresent(Double.self, forKey: .windDirectionDegrees)
+            windGustKmh = try container.decodeIfPresent(Double.self, forKey: .windGustKmh)
+            let rain = try container.decodeIfPresent(Double.self, forKey: .rain)
+            let showers = try container.decodeIfPresent(Double.self, forKey: .showers)
+            rainMillimeters = rain == nil && showers == nil ? nil : (rain ?? 0) + (showers ?? 0)
+            snowfallCentimeters = try container.decodeIfPresent(Double.self, forKey: .snowfallCentimeters)
             weatherCode = try container.decode(Int.self, forKey: .weatherCode)
             let dayFlag = try container.decodeIfPresent(Int.self, forKey: .isDay) ?? 1
             isDay = dayFlag == 1
@@ -357,6 +377,12 @@ final class WeatherStore: ObservableObject {
     var isForecastStale: Bool {
         guard let lastUpdated, current != nil else { return false }
         return isShowingCachedData || nowProvider().timeIntervalSince(lastUpdated) >= 600
+    }
+
+    var canDriveDesktopWeather: Bool {
+        guard current != nil, let lastUpdated, !isShowingCachedData else { return false }
+        // Allow one normal refresh interval before expiring a previously valid snapshot.
+        return nowProvider().timeIntervalSince(lastUpdated) < 1_200
     }
 
     var temperatureRange: String? {
@@ -549,7 +575,7 @@ final class WeatherStore: ObservableObject {
                         // Always request canonical Celsius so views never risk double-converting Fahrenheit.
                         "temperature_unit": "celsius",
                         "wind_speed_unit": "kmh",
-                        "current": "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day",
+                        "current": "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,rain,showers,snowfall,weather_code,is_day",
                         "daily": "temperature_2m_max,temperature_2m_min,sunrise,sunset",
                         "hourly": "temperature_2m,weather_code,is_day,precipitation_probability",
                         "forecast_days": "2",
@@ -732,8 +758,6 @@ struct WeatherSymbolView: View {
 
 struct NotchWeatherView: View {
     @ObservedObject var store: WeatherStore
-    var dynamicWeather: DynamicWeatherStore?
-    var openSettings: (() -> Void)?
     var embedded = false
     @Environment(\.notchMotionReduced) private var reduceMotion
     @FocusState private var searchFocused: Bool
@@ -802,10 +826,6 @@ struct NotchWeatherView: View {
                         .foregroundStyle(muted)
                 }
                 .frame(maxWidth: .infinity, minHeight: 74)
-            }
-
-            if let dynamicWeather {
-                DynamicWeatherQuickBar(store: dynamicWeather, openSettings: openSettings)
             }
         }
         .padding(embedded ? 11 : 0)
@@ -1085,78 +1105,5 @@ private struct EmbeddedCardModifier: ViewModifier {
     func body(content: Content) -> some View {
         if enabled { content.dynamicNotchCard() }
         else { content }
-    }
-}
-
-struct DynamicWeatherQuickBar: View {
-    @ObservedObject var store: DynamicWeatherStore
-    var openSettings: (() -> Void)?
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(store.isActive ? Color(red: 0.72, green: 0.86, blue: 1.0) : muted)
-                .accessibilityHidden(true)
-
-            ScrollView(.horizontal) {
-                HStack(spacing: 4) {
-                    chip(title: "Off", symbol: "slash.circle", active: !store.configuration.enabled, tint: .white) {
-                        store.turnOff()
-                    }
-                    chip(title: "Sync", symbol: "location.fill",
-                         active: store.configuration.enabled && store.configuration.syncWithLocalWeather,
-                         tint: Color(red: 0.45, green: 0.78, blue: 1.0)) {
-                        store.toggleSync()
-                    }
-                    ForEach(DynamicWeatherKind.allCases) { kind in
-                        chip(title: kind.rawValue, symbol: kind.symbol,
-                             active: store.selectedManualKind == kind,
-                             tint: kind.accent) {
-                            store.toggle(kind: kind)
-                        }
-                    }
-                }
-            }
-            .scrollIndicators(.hidden)
-
-            if let openSettings {
-                Button(action: openSettings) {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(paper.opacity(0.86))
-                        .frame(width: 22, height: 22)
-                        .background(.white.opacity(0.08), in: Circle())
-                }
-                .buttonStyle(NotchButtonStyle(radius: 11))
-                .help("Customize Dynamic Weather")
-                .accessibilityLabel("Customize Dynamic Weather")
-            }
-        }
-        .padding(.top, 2)
-    }
-
-    private func chip(title: String, symbol: String, active: Bool, tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 3.5) {
-                Image(systemName: symbol)
-                    .font(.system(size: 9, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 10, weight: .medium))
-            }
-            .foregroundStyle(active ? Color.white : Color.white.opacity(0.76))
-            .padding(.horizontal, 7.5)
-            .padding(.vertical, 4)
-            .background(
-                active ? tint.opacity(0.32) : Color.white.opacity(0.07),
-                in: Capsule()
-            )
-            .overlay {
-                Capsule().strokeBorder(active ? tint.opacity(0.55) : Color.white.opacity(0.07), lineWidth: 0.65)
-            }
-        }
-        .buttonStyle(NotchButtonStyle(radius: 11))
-        .accessibilityLabel("Dynamic Weather \(title)")
-        .accessibilityAddTraits(active ? .isSelected : [])
     }
 }

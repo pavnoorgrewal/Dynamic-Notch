@@ -47,7 +47,7 @@ See artwork, title, and artist with playback controls, a seek bar, and elapsed t
 
 - **Drop Box** temporarily holds file and link references. Quick Look, Finder, sharing, and drag-out are available from the shelf. Removing a reference preserves its original file.
 - **Weather** shows current conditions, feels-like temperature, highs and lows, and an hourly forecast for your selected city. Celsius and Fahrenheit are configurable.
-- **Dynamic Weather** renders calm, GPU-accelerated **Rainy**, **Snowy**, and **Autumn** snowfall from the top edge of your display. Open app windows act like buildings so weather stays outside, forms subtle roof puddles, side-edge water droplets, snow mounds, or settled leaf piles, and resets every 30–60 seconds with a gentle gust—with zero Screen Recording or Accessibility permissions. Control it from the Weather panel, menu bar, or **Settings → Weather**.
+- **Dynamic Weather** is an optional Home widget for desktop rain, snow, and autumn leaves. Rain collects along exposed edges and runs down the sides. Snow rides with a moving window and falls away when the window closes. Choose a manual effect or follow the forecast for your saved city. Add it through **Edit Home** or control it from the menu bar and **Settings → Dynamic Weather**. The effects use window geometry and run without Screen Recording or Accessibility access.
 - **Clipboard and Notes** keep searchable clips and editable notes close at hand, with controls for clipboard capture and retention.
 - **Reminders, Camera, and System Monitor** bring your lists, an on-demand camera mirror, and system readings into the same notch interface.
 

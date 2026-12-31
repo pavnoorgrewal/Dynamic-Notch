@@ -78,14 +78,15 @@ struct NotchSettings: View {
 
     enum Page: String, CaseIterable, Identifiable {
         case general = "General", appearance = "Appearance", home = "Homepage", widgets = "Widgets"
-        case media = "Now Playing", calendar = "Calendar", weather = "Weather", timer = "Timer", behavior = "Animations & Behavior"
+        case media = "Now Playing", calendar = "Calendar", weather = "Weather", dynamicWeather = "Dynamic Weather"
+        case timer = "Timer", behavior = "Animations & Behavior"
         case displays = "Displays", clipboard = "Clipboard & Files", permissions = "Permissions & Privacy"
         case advanced = "Advanced", about = "About"
 
         var id: Self { self }
         static let groups: [[Self]] = [
             [.general, .appearance, .home, .widgets],
-            [.media, .calendar, .weather, .timer, .behavior, .displays, .clipboard],
+            [.media, .calendar, .weather, .dynamicWeather, .timer, .behavior, .displays, .clipboard],
             [.permissions, .advanced, .about]
         ]
 
@@ -98,6 +99,7 @@ struct NotchSettings: View {
             case .media: "play.circle"
             case .calendar: "calendar"
             case .weather: "cloud.sun"
+            case .dynamicWeather: DashboardWidget.dynamicWeather.icon
             case .timer: "timer"
             case .behavior: "cursorarrow.motionlines"
             case .displays: "display"
@@ -188,7 +190,10 @@ struct NotchSettings: View {
         case .widgets: widgets
         case .media: nowPlaying
         case .calendar: CalendarSettingsSection(state: state, agenda: state.agenda, showPermissions: { navigation.page = .permissions })
-        case .weather: WeatherSettingsSection(state: state, weather: state.weather, dynamicWeather: state.dynamicWeather)
+        case .weather: WeatherSettingsSection(state: state, weather: state.weather)
+        case .dynamicWeather: DynamicWeatherSettingsSection(state: state, store: state.dynamicWeather) {
+            navigation.page = .weather
+        }
         case .timer: timer
         case .behavior: behavior
         case .displays: displaySettings
@@ -365,6 +370,7 @@ struct NotchSettings: View {
         case .media: Button("Now Playing Settings…") { navigation.page = .media }
         case .agenda, .month: Button("Calendar Settings…") { navigation.page = .calendar }
         case .weather: Button("Weather Settings…") { navigation.page = .weather }
+        case .dynamicWeather: Button("Dynamic Weather Settings…") { navigation.page = .dynamicWeather }
         case .reminders: Button("Permission Settings…") { navigation.page = .permissions }
         case .focus, .timer: Button("Timer Settings…") { navigation.page = .timer }
         case .clipboard, .shelf: Button("Clipboard & Files Settings…") { navigation.page = .clipboard }
@@ -727,11 +733,10 @@ struct NotchSettings: View {
 private struct WeatherSettingsSection: View {
     @ObservedObject var state: DynamicNotchState
     @ObservedObject var weather: WeatherStore
-    @ObservedObject var dynamicWeather: DynamicWeatherStore
+    @State private var cityQuery = ""
 
     var body: some View {
         Group {
-            DynamicWeatherSettingsSection(weather: weather, store: dynamicWeather)
             Section("Home Widget") {
                 Toggle("Show Weather on Home", isOn: Binding(
                     get: { state.homeLayouts.current.contains(.weather) },
@@ -757,6 +762,17 @@ private struct WeatherSettingsSection: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             Section("Location") {
+                HStack {
+                    TextField("Search cities", text: $cityQuery)
+                        .onSubmit(searchCities)
+                    Button("Search", action: searchCities).disabled(cityQuery.trimmingCharacters(in: .whitespacesAndNewlines).count < 2)
+                }
+                ForEach(weather.results) { result in
+                    Button(result.label) {
+                        weather.select(result)
+                        cityQuery = ""
+                    }
+                }
                 if let city = weather.city {
                     LabeledContent("Selected city", value: city.label)
                     if let updated = weather.lastUpdated {
@@ -768,7 +784,7 @@ private struct WeatherSettingsSection: View {
                         Button("Clear Saved City", role: .destructive) { weather.clearCity() }
                     }
                 } else {
-                    Text("No city selected. Click Weather on Home to search or use your current location.")
+                    Text("Search for a city or use your current location.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Button(weather.locating ? "Locating…" : "Use Current Location") {
@@ -784,77 +800,33 @@ private struct WeatherSettingsSection: View {
             }
         }
     }
+    private func searchCities() { weather.search(cityQuery) }
 }
 
 private struct DynamicWeatherSettingsSection: View {
-    @ObservedObject var weather: WeatherStore
+    @ObservedObject var state: DynamicNotchState
     @ObservedObject var store: DynamicWeatherStore
+    var openLocation: () -> Void
 
     var body: some View {
-        Section("Dynamic Weather") {
-            Toggle("Enable Dynamic Weather", isOn: $store.configuration.enabled)
-            LabeledContent("Active effect", value: store.statusSummary)
-                .foregroundStyle(.secondary)
-
-            HStack(spacing: 8) {
-                ForEach(DynamicWeatherKind.allCases) { kind in
-                    let selected = store.selectedManualKind == kind
-                    Button {
-                        store.toggle(kind: kind)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: kind.symbol)
-                                .foregroundStyle(selected ? .white : kind.accent)
-                            Text(kind.rawValue)
-                                .font(.system(size: 12, weight: .medium))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
-                        .background(
-                            selected ? kind.accent.opacity(0.32) : Color.secondary.opacity(0.12),
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(selected ? kind.accent.opacity(0.65) : .clear, lineWidth: 1)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.vertical, 2)
-
-            LabeledContent("Intensity") {
-                HStack(spacing: 8) {
-                    Slider(value: $store.configuration.intensity, in: 0.15...1.0)
-                        .frame(minWidth: 110, maxWidth: 180)
-                    Text("\(Int((store.configuration.intensity * 100).rounded()))%")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .frame(width: 36, alignment: .trailing)
-                }
-            }
-
-            Toggle("Sync with local weather", isOn: Binding(
-                get: { store.configuration.syncWithLocalWeather },
-                set: { value in
-                    var next = store.configuration
-                    next.syncWithLocalWeather = value
-                    if value { next.enabled = true }
-                    store.configuration = next
-                }
+        Section("Home Widget") {
+            Toggle("Show Dynamic Weather on Home", isOn: Binding(
+                get: { state.homeLayout.contains(.dynamicWeather) },
+                set: { state.setOnHome(.dynamicWeather, included: $0) }
             ))
-            if store.configuration.syncWithLocalWeather && weather.city == nil {
-                Text("Choose a city below (or use your current location) so Dynamic Weather can match rain or snow outside.")
-                    .font(.callout).foregroundStyle(.secondary)
+            .disabled(!state.widgetIsEnabled(.dynamicWeather))
+        }
+        Section("Effects") {
+            LabeledContent("Status", value: store.statusSummary)
+            DynamicWeatherControls(store: store)
+            if store.mode == .forecast {
+                Button("Weather Location…", action: openLocation)
             }
-            Text("GPU-accelerated Rainy, Snowy, and Autumn snowfall from the top of your display — calm vertical fall with no wind, no window bars, and no Screen Recording or Accessibility permissions.")
-                .font(.callout).foregroundStyle(.secondary)
         }
 
         Section("Desktop Behavior") {
             Picker("Layer", selection: $store.configuration.layer) {
-                ForEach(DynamicWeatherLayer.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(DynamicWeatherLayer.allCases) { Text($0.title).tag($0) }
             }
             Text(store.configuration.layer.detail)
                 .font(.callout).foregroundStyle(.secondary)
@@ -870,7 +842,8 @@ private struct DynamicWeatherSettingsSection: View {
             }
             Toggle("Pause on battery power", isOn: $store.configuration.pauseOnBattery)
             Toggle("Hide in full-screen apps", isOn: $store.configuration.hideInFullscreen)
-            Toggle("Hide from screenshots & recordings", isOn: $store.configuration.hideFromCapture)
+            Toggle("Pause effects for screen sharing", isOn: $store.presentationPaused)
+            Toggle("Request capture exclusion where supported", isOn: $store.configuration.hideFromCapture)
             if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 Text("macOS Reduce Motion is on, so Dynamic Weather pauses automatically.")
                     .font(.callout).foregroundStyle(.secondary)

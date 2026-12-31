@@ -292,6 +292,7 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
                                 switch widget {
                                 case .media: self?.showSettingsPage(.media)
                                 case .weather: self?.showSettingsPage(.weather)
+                                case .dynamicWeather: self?.showSettingsPage(.dynamicWeather)
                                 case .clipboard, .shelf: self?.showSettingsPage(.clipboard)
                                 case .focus, .timer: self?.showSettingsPage(.timer)
                                 default:
@@ -705,7 +706,7 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         off.state = !state.dynamicWeather.configuration.enabled ? .on : .off
         submenu.addItem(off)
 
-        let sync = item("Sync with Local Weather", #selector(toggleDynamicWeatherSync))
+        let sync = item("Follow Forecast", #selector(toggleDynamicWeatherSync))
         sync.state = (state.dynamicWeather.configuration.enabled && state.dynamicWeather.configuration.syncWithLocalWeather) ? .on : .off
         submenu.addItem(sync)
         submenu.addItem(.separator())
@@ -717,7 +718,11 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
             submenu.addItem(entry)
         }
         submenu.addItem(.separator())
-        submenu.addItem(item("Customize…", #selector(openWeatherSettings)))
+        let presentation = item(state.dynamicWeather.presentationPaused ? "Resume Effects" : "Pause Effects for Screen Sharing",
+                                #selector(toggleDynamicWeatherPresentationPause))
+        presentation.isEnabled = state.dynamicWeather.configuration.enabled || state.dynamicWeather.presentationPaused
+        submenu.addItem(presentation)
+        submenu.addItem(item("Customize…", #selector(openDynamicWeatherSettings)))
         root.submenu = submenu
         return root
     }
@@ -729,7 +734,8 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
               let kind = DynamicWeatherKind(rawValue: raw) else { return }
         state.dynamicWeather.select(kind: kind)
     }
-    @objc private func openWeatherSettings() { showSettingsPage(.weather) }
+    @objc private func openDynamicWeatherSettings() { showSettingsPage(.dynamicWeather) }
+    @objc private func toggleDynamicWeatherPresentationPause() { state.dynamicWeather.presentationPaused.toggle() }
 
     @objc private func openDashboard() {
         guard state.advanced.options.enabled, activeLayout?.showsPanel == true else {

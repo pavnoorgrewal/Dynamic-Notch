@@ -108,7 +108,9 @@ private struct HomeTileView: View {
 
     var body: some View {
         Group {
-            if tile.size == .small && tile.widget == .weather {
+            if tile.widget == .dynamicWeather {
+                HomeDynamicWeather(store: state.dynamicWeather, compact: tile.size == .small, open: open)
+            } else if tile.size == .small && tile.widget == .weather {
                 SmallWeather(weather: state.weather, open: open)
             } else if tile.size == .small {
                 smallTile
@@ -122,7 +124,7 @@ private struct HomeTileView: View {
                                  openComposer: { state.showDetail(.newEvent) },
                                  openEvent: { state.showDetail(.event($0)) })
                 case .focus, .timer: timer
-                case .weather: HomeWeather(weather: state.weather, dynamicWeather: state.dynamicWeather, open: open)
+                case .weather: HomeWeather(weather: state.weather, open: open)
                 case .notes: HomeNotes(workspace: state.workspace, open: open)
                 case .reminders: HomeReminders(store: state.reminders, open: open)
                 case .system: HomeSystem(open: open)
@@ -399,7 +401,6 @@ private struct SmallWeather: View {
 
 private struct HomeWeather: View {
     @ObservedObject var weather: WeatherStore
-    @ObservedObject var dynamicWeather: DynamicWeatherStore
     let open: () -> Void
 
     var body: some View {
@@ -413,12 +414,6 @@ private struct HomeWeather: View {
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.95))
                         .lineLimit(1)
-                    if dynamicWeather.isActive {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(Color(red: 0.72, green: 0.86, blue: 1.0))
-                            .accessibilityLabel("Dynamic Weather active")
-                    }
                     Spacer(minLength: 2)
                     if weather.isForecastStale {
                         Image(systemName: "clock").font(NotchDesign.symbol).foregroundStyle(muted)

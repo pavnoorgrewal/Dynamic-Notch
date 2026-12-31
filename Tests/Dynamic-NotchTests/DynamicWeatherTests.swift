@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import XCTest
@@ -40,7 +41,7 @@ final class DynamicWeatherTests: XCTestCase {
         XCTAssertEqual(decodedSnow.intensity, 0.72, accuracy: 0.001)
     }
 
-    func testParticleLayoutsFillScreenWithLushVolumeAndZeroWind() {
+    func testAmbientParticleLayoutsFillScreenWithLushVolume() {
         let size = CGSize(width: 1440, height: 900)
         let rain = DynamicWeatherLayoutBuilder.particles(
             kind: .rainy, size: size, intensity: 0.78, densityScale: 1.0, nearCameraDepth: true
@@ -64,9 +65,6 @@ final class DynamicWeatherTests: XCTestCase {
         )
         XCTAssertEqual(spans, [100...350, 550...900])
 
-        let mound = DynamicWeatherLayoutBuilder.snowMoundPath(span: 100...600, topY: 400, growth: 0.8, seed: 42)
-        XCTAssertFalse(mound.isEmpty)
-        XCTAssertGreaterThan(mound.boundingBox.height, 4)
     }
 
     func testDefaultIntensityMatchesOriginalStartingVolume() {
@@ -127,6 +125,161 @@ final class DynamicWeatherTests: XCTestCase {
         )
         try? await Task.sleep(for: .milliseconds(20))
         XCTAssertNil(store.activeKind)
+    }
+
+    @MainActor
+    func testDynamicWeatherHasItsOwnRouteAndDoesNotChangeSavedLayouts() throws {
+        let defaults = makeDefaults()
+        let state = DynamicNotchState(defaults: defaults)
+        let original = state.homeLayout
+        XCTAssertFalse(original.contains(.dynamicWeather))
+        XCTAssertTrue(DashboardWidget.visibleCases.contains(.dynamicWeather))
+
+        state.setOnHome(.weather, included: true)
+        state.setOnHome(.dynamicWeather, included: true)
+        XCTAssertTrue(state.homeLayout.isValid)
+        XCTAssertFalse(state.dynamicWeather.configuration.enabled)
+        XCTAssertEqual(NotchDetail(widget: .weather), .weather)
+        XCTAssertEqual(NotchDetail(widget: .dynamicWeather), .dynamicWeather)
+        XCTAssertEqual(NotchPage.allCases, [.home, .dropBox])
+        state.showDetail(.dynamicWeather)
+        XCTAssertEqual(state.detail, .dynamicWeather)
+        XCTAssertTrue(state.goBack())
+        XCTAssertNil(state.detail)
+
+        state.dynamicWeather.select(kind: .snowy)
+        state.setOnHome(.weather, included: false)
+        let reloaded = DynamicNotchState(defaults: defaults)
+        XCTAssertTrue(reloaded.homeLayout.contains(.dynamicWeather))
+        XCTAssertFalse(reloaded.homeLayout.contains(.weather))
+        XCTAssertEqual(reloaded.dynamicWeather.selectedManualKind, .snowy)
+        reloaded.setOnHome(.dynamicWeather, included: false)
+        XCTAssertTrue(reloaded.dynamicWeather.isActive)
+    }
+
+    func testOverlappingWindowsExposeOnlyReachableRoofAndSideSegments() throws {
+        let windows = [
+            window(id: 11, rect: CGRect(x: 80, y: 120, width: 300, height: 320)),
+            window(id: 12, rect: CGRect(x: 100, y: 200, width: 480, height: 380))
+        ]
+        let scene = WeatherWindowInspector.inspect(
+            windows, displayBounds: CGRect(x: 0, y: 0, width: 1000, height: 700),
+            finderPID: nil, windowManagerPID: nil
+        )
+        let rear = try XCTUnwrap(scene.buildings.last)
+        XCTAssertEqual(rear.visibleRoofSpans, [380...571])
+        XCTAssertEqual(rear.visibleLeftSpans, [126...260])
+        XCTAssertEqual(rear.visibleRightSpans, [126...492])
+        let intoGap = WeatherContactPhysics.firstImpact(from: CGPoint(x: 440, y: 610), to: CGPoint(x: 445, y: 440),
+                                                        on: scene.buildings)
+        XCTAssertEqual(intoGap?.windowID, 12)
+        let intoFront = WeatherContactPhysics.firstImpact(from: CGPoint(x: 160, y: 610), to: CGPoint(x: 150, y: 440),
+                                                          on: scene.buildings)
+        XCTAssertEqual(intoFront?.windowID, 11)
+        XCTAssertNil(WeatherContactPhysics.firstImpact(from: CGPoint(x: 160, y: 550), to: CGPoint(x: 160, y: 440),
+                                                       on: scene.buildings))
+    }
+
+    @MainActor
+    func testWindowMotionPreservesSettledSnowAndClosingReleasesIt() throws {
+        let host = DynamicWeatherHostView(frame: CGRect(x: 0, y: 0, width: 650, height: 530))
+        host.layout()
+        host.configure(kind: .snowy, intensity: 1, densityScale: 1, nearCameraDepth: true, showBuildingEffects: true)
+        let first = building(id: 3, x: 90, y: 100)
+        host.updateBuildings([first], clipParticles: true)
+        for frame in 0..<225 { host.stepContacts(at: Double(frame) / 30) }
+
+        let root = try XCTUnwrap(host.layer)
+        let roofContainer = try XCTUnwrap(root.sublayers?[1])
+        let roof = try XCTUnwrap(roofContainer.sublayers?.first)
+        let shape = try XCTUnwrap(roof.sublayers?.first as? CAShapeLayer)
+        let originalPath = try XCTUnwrap(shape.path)
+        XCTAssertGreaterThan(originalPath.boundingBox.height, 0)
+        let moved = building(id: 3, x: 143, y: 114)
+        host.updateBuildings([moved], clipParticles: true)
+        XCTAssertTrue(roofContainer.sublayers?.first === roof)
+        XCTAssertEqual(roof.position, moved.rect.origin)
+        XCTAssertEqual(shape.path?.boundingBox, originalPath.boundingBox)
+
+        let flightContainer = try XCTUnwrap(root.sublayers?.first?.sublayers?.last)
+        let before = flightContainer.sublayers?.count ?? 0
+        host.updateBuildings([], clipParticles: true)
+        XCTAssertTrue(roofContainer.sublayers?.isEmpty ?? true)
+        XCTAssertGreaterThan(flightContainer.sublayers?.count ?? 0, before)
+    }
+
+    @MainActor
+    func testRainRunoffLayerSurvivesDragAndSideMaskFollowsOcclusion() throws {
+        let host = DynamicWeatherHostView(frame: CGRect(x: 0, y: 0, width: 650, height: 530))
+        host.layout()
+        host.configure(kind: .rainy, intensity: 1, densityScale: 1, nearCameraDepth: false, showBuildingEffects: true)
+        host.updateBuildings([building(id: 9, x: 90, y: 100)], clipParticles: true)
+        for frame in 0..<255 { host.stepContacts(at: Double(frame) / 30) }
+
+        let roofContainer = try XCTUnwrap(host.layer?.sublayers?[1])
+        let roof = try XCTUnwrap(roofContainer.sublayers?.first)
+        let leftEdge = try XCTUnwrap(roof.sublayers?[1])
+        let rightEdge = try XCTUnwrap(roof.sublayers?[2])
+        XCTAssertGreaterThan((leftEdge.sublayers?.count ?? 0) + (rightEdge.sublayers?.count ?? 0), 0)
+
+        let next = building(id: 9, x: 138, y: 130, blockedAt: 210)
+        host.updateBuildings([next], clipParticles: true)
+        XCTAssertTrue(roofContainer.sublayers?.first === roof)
+        XCTAssertEqual(roof.position, next.rect.origin)
+        let mask = try XCTUnwrap((leftEdge.mask as? CAShapeLayer)?.path)
+        XCTAssertTrue(mask.contains(CGPoint(x: 6, y: 70)))
+        XCTAssertFalse(mask.contains(CGPoint(x: 6, y: 102)))
+    }
+
+    @MainActor
+    func testForecastRefreshesWithoutAWeatherViewAndExpiresStaleData() async throws {
+        let defaults = makeDefaults()
+        let city = WeatherStore.City(id: 45, name: "Test City", admin1: nil, country: nil, latitude: 0, longitude: 0)
+        let now = Date()
+        let initial = WeatherStore(defaults: defaults, fetcher: { _ in throw URLError(.notConnectedToInternet) })
+        initial.select(city)
+        let weather = WeatherStore(defaults: defaults, fetcher: { request in
+            let data = Data(#"{"current":{"temperature_2m":4,"weather_code":61,"wind_speed_10m":22,"wind_direction_10m":270,"rain":0.8,"showers":0.2,"is_day":0}}"#.utf8)
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (data, response)
+        }, now: { now })
+        let store = DynamicWeatherStore(defaults: defaults, weather: weather)
+        store.setMode(.forecast)
+        for _ in 0..<30 where store.activeKind == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.activeKind, .rainy)
+        XCTAssertEqual(weather.current?.rainMillimeters, 1)
+        XCTAssertGreaterThan(store.atmosphere.wind, 0)
+        XCTAssertFalse(store.atmosphere.daylight)
+        XCTAssertEqual(store.statusSummary, "Rain · Test City")
+
+        weather.applySnapshot(
+            .init(current: .init(temperatureCelsius: 0, apparentCelsius: -2, weatherCode: 73, isDay: false),
+                  highCelsius: nil, lowCelsius: nil, sunrise: nil, sunset: nil, hours: [],
+                  timeZone: .current, updatedAt: now.addingTimeInterval(-1_800)),
+            for: city
+        )
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertNil(store.activeKind)
+        XCTAssertEqual(store.statusSummary, "Waiting for a fresh forecast · Test City")
+        store.setMode(.manual)
+        XCTAssertEqual(store.activeKind, .rainy)
+        store.presentationPaused = true
+        XCTAssertFalse(store.isActive)
+    }
+
+    private func window(id: Int, rect: CGRect) -> [String: Any] {
+        [kCGWindowNumber as String: id, kCGWindowLayer as String: 0,
+         kCGWindowOwnerPID as String: pid_t(100_000), kCGWindowBounds as String: rect.dictionaryRepresentation]
+    }
+
+    private func building(id: Int, x: CGFloat, y: CGFloat, blockedAt: CGFloat? = nil) -> WeatherBuilding {
+        let rect = CGRect(x: x, y: y, width: 390, height: 215)
+        return WeatherBuilding(windowID: id, rect: rect,
+                               visibleRoofSpans: [(rect.minX + 10)...(rect.maxX - 10)],
+                               visibleLeftSpans: [(rect.minY + 5)...(blockedAt ?? rect.maxY - 7)],
+                               visibleRightSpans: [(rect.minY + 5)...(rect.maxY - 7)])
     }
 
     @MainActor

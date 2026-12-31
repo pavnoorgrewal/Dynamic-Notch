@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum DashboardWidget: String, Codable, CaseIterable, Identifiable {
-    case media, agenda, weather, notes, focus, camera, clipboard, shelf, system, shortcuts, awake, agents, tools, reminders, timer, month
+    case media, agenda, weather, notes, focus, camera, clipboard, shelf, system, shortcuts, awake, agents, tools, reminders, timer, month, dynamicWeather
     static let visibleCases = allCases.filter {
         $0 != .focus && $0 != .month && $0 != .agents && $0 != .shortcuts && $0 != .tools
     }
@@ -16,6 +16,7 @@ enum DashboardWidget: String, Codable, CaseIterable, Identifiable {
         case .media: "Now Playing"
         case .agenda: "Calendar"
         case .weather: "Weather"
+        case .dynamicWeather: "Dynamic Weather"
         case .notes: "Notes"
         case .focus: "Focus"
         case .timer: "Timer"
@@ -36,6 +37,7 @@ enum DashboardWidget: String, Codable, CaseIterable, Identifiable {
         case .media: "music.note"
         case .agenda: "calendar"
         case .weather: "cloud.sun.fill"
+        case .dynamicWeather: "cloud.drizzle.fill"
         case .notes: "note.text"
         case .focus: "moon.fill"
         case .timer: "timer"
@@ -55,7 +57,7 @@ enum DashboardWidget: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .media: "Media"
         case .agenda, .notes, .focus, .clipboard, .shelf, .reminders, .timer, .month: "Productivity"
-        case .weather, .camera, .system, .awake: "System"
+        case .weather, .dynamicWeather, .camera, .system, .awake: "System"
         case .shortcuts, .agents: "Automation"
         case .tools: "Utilities"
         }
@@ -67,7 +69,7 @@ enum DashboardWidget: String, Codable, CaseIterable, Identifiable {
         case .media: Color(nsColor: .systemPurple)
         case .camera: NotchDesign.camera
         case .timer: FocusMode.timerTint
-        case .weather: NotchDesign.weather
+        case .weather, .dynamicWeather: NotchDesign.weather
         case .notes: NotchDesign.notes
         case .awake: Color(nsColor: .systemOrange)
         case .shelf, .tools: Color(nsColor: .systemBlue)

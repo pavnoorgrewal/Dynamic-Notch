@@ -21,13 +21,14 @@ enum NotchRoute: Hashable {
 enum NotchDetail: Hashable {
     case calendar, newEvent, event(String)
     case nowPlaying, nowPlayingSound, nowPlayingHistory
-    case weather, camera, soundOutput, recentTracks, timer, clipboard, notes, system, awake, reminders, workspace
+    case weather, dynamicWeather, camera, soundOutput, recentTracks, timer, clipboard, notes, system, awake, reminders, workspace
     case systemWeather, systemCamera, systemSound, systemApps
 
     init?(widget: DashboardWidget) {
         switch widget {
         case .agenda, .month: self = .calendar
         case .weather: self = .weather
+        case .dynamicWeather: self = .dynamicWeather
         case .camera: self = .camera
         case .timer, .focus: self = .timer
         case .clipboard: self = .clipboard
@@ -52,6 +53,7 @@ enum NotchDetail: Hashable {
         switch self {
         case .calendar, .newEvent, .event: .agenda
         case .weather: .weather
+        case .dynamicWeather: .dynamicWeather
         case .camera: .camera
         case .nowPlaying, .nowPlayingSound, .nowPlayingHistory, .soundOutput, .recentTracks: .media
         case .timer: .timer
@@ -87,7 +89,8 @@ enum NotchDetail: Hashable {
         case .soundOutput, .nowPlayingSound: CGSize(width: 424, height: 245)
         case .recentTracks, .nowPlayingHistory, .timer, .awake: CGSize(width: 376, height: 230)
         case .notes, .reminders, .workspace: CGSize(width: 488, height: 270)
-        case .weather, .systemWeather: CGSize(width: 532, height: 332)
+        case .weather, .systemWeather: CGSize(width: 532, height: 294)
+        case .dynamicWeather: CGSize(width: 410, height: 252)
         case .camera, .clipboard, .system, .systemCamera, .systemSound, .systemApps: CGSize(width: 532, height: 302)
         }
     }

@@ -67,9 +67,9 @@ struct NotchDetailView: View {
                 EmptyNotice(icon: "calendar", title: "Event unavailable", detail: "Return to Calendar to refresh the day.", tint: NotchDesign.calendar)
             }
         case .weather, .systemWeather:
-            NotchWeatherView(store: state.weather,
-                             dynamicWeather: state.dynamicWeather,
-                             openSettings: { widgetSettings(.weather) })
+            NotchWeatherView(store: state.weather)
+        case .dynamicWeather:
+            DynamicWeatherDetail(store: state.dynamicWeather, openLocation: { widgetSettings(.weather) })
         case .camera, .systemCamera:
             CameraMirror(mirror: state.camera, active: state.expanded && state.detail == detail) {
                 state.activateCamera(for: detail)
