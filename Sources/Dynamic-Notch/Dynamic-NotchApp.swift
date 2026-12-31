@@ -88,6 +88,9 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
     private var preferencesObserver: AnyCancellable?
     private var appliedOptions: NotchConfiguration?
     private lazy var dashboardHotKey = DashboardHotKey { [weak self] in self?.openDashboard() }
+    private lazy var dynamicWeatherOverlay = DynamicWeatherOverlayController(store: state.dynamicWeather) { [weak self] in
+        self?.screen
+    }
     private var localClick: Any?
     private var globalClick: Any?
     private var settingsWindow: NSWindow?
@@ -170,6 +173,7 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
                                                name: NSMenu.didEndTrackingNotification, object: nil)
         updateDisplay()
         state.startSystemMonitoring()
+        dynamicWeatherOverlay.start()
         presentationObserver = Publishers.MergeMany([
             state.objectWillChange.eraseToAnyPublisher(), state.media.objectWillChange.eraseToAnyPublisher(),
             state.timerBoard.objectWillChange.eraseToAnyPublisher(), state.weather.objectWillChange.eraseToAnyPublisher(),
@@ -287,6 +291,7 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
                             widgetSettings: { [weak self] widget in
                                 switch widget {
                                 case .media: self?.showSettingsPage(.media)
+                                case .weather: self?.showSettingsPage(.weather)
                                 case .clipboard, .shelf: self?.showSettingsPage(.clipboard)
                                 case .focus, .timer: self?.showSettingsPage(.timer)
                                 default:
@@ -302,6 +307,7 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
             setExpanded(false)
             panel.orderOut(nil)
         }
+        if started { dynamicWeatherOverlay.reconcile() }
     }
 
     private func installRoot<Content: View>(_ root: Content, in panel: DynamicNotchPanel) {
@@ -652,6 +658,7 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         let appearance = item("Use Classic Black", #selector(toggleAppearance))
         appearance.state = state.classicAppearance ? .on : .off
         menu.addItem(appearance)
+        menu.addItem(buildDynamicWeatherMenu())
         menu.addItem(.separator())
         menu.addItem(item("Open Home", #selector(openDashboard)))
         menu.addItem(item("Reminders Settings…", #selector(openReminders)))
@@ -690,6 +697,39 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
     @objc private func toggleWorkspace() { state.workspaceEnabled.toggle() }
 
     @objc private func toggleAppearance() { state.classicAppearance.toggle() }
+
+    private func buildDynamicWeatherMenu() -> NSMenuItem {
+        let root = NSMenuItem(title: "Dynamic Weather", action: nil, keyEquivalent: "")
+        let submenu = NSMenu()
+        let off = item("Off", #selector(turnOffDynamicWeather))
+        off.state = !state.dynamicWeather.configuration.enabled ? .on : .off
+        submenu.addItem(off)
+
+        let sync = item("Sync with Local Weather", #selector(toggleDynamicWeatherSync))
+        sync.state = (state.dynamicWeather.configuration.enabled && state.dynamicWeather.configuration.syncWithLocalWeather) ? .on : .off
+        submenu.addItem(sync)
+        submenu.addItem(.separator())
+
+        for preset in DynamicWeatherPreset.allCases {
+            let entry = item(preset.rawValue, #selector(selectDynamicWeatherPreset(_:)))
+            entry.representedObject = preset.rawValue
+            entry.state = state.dynamicWeather.activePreset == preset ? .on : .off
+            submenu.addItem(entry)
+        }
+        submenu.addItem(.separator())
+        submenu.addItem(item("Customize…", #selector(openWeatherSettings)))
+        root.submenu = submenu
+        return root
+    }
+
+    @objc private func turnOffDynamicWeather() { state.dynamicWeather.turnOff() }
+    @objc private func toggleDynamicWeatherSync() { state.dynamicWeather.toggleSync() }
+    @objc private func selectDynamicWeatherPreset(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let preset = DynamicWeatherPreset(rawValue: raw) else { return }
+        state.dynamicWeather.apply(preset: preset)
+    }
+    @objc private func openWeatherSettings() { showSettingsPage(.weather) }
 
     @objc private func openDashboard() {
         guard state.advanced.options.enabled, activeLayout?.showsPanel == true else {
@@ -864,6 +904,7 @@ final class DynamicNotchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         state.media.flushHistory()
         state.prepareFocusForQuit()
         state.awake.stop()
+        dynamicWeatherOverlay.stop()
         stopResizing()
         hoverTimer?.invalidate()
         NSWorkspace.shared.notificationCenter.removeObserver(self)

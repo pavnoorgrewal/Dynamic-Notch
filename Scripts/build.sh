@@ -136,6 +136,7 @@ iconutil -c icns "$stage/DynamicNotch.iconset" -o "$bundle/Contents/Resources/Dy
 xattr -cr "$bundle"
 if [[ -n "$identity" ]]; then
     codesign --force --options runtime --timestamp --entitlements "$extension_entitlements" --sign "$identity" "$extension"
+    xattr -cr "$bundle"
     codesign --force --options runtime --timestamp --entitlements "$app_entitlements" --sign "$identity" "$bundle"
     codesign --verify --deep --strict "$bundle"
     if [[ -n "$group" && "$group" != group.* ]]; then
@@ -151,6 +152,7 @@ if [[ -n "$identity" ]]; then
     ditto -c -k --keepParent "$bundle" "$stage/Dynamic-Notch-macOS.zip"
 else
     codesign --force --entitlements "$extension_entitlements" --sign - "$extension"
+    xattr -cr "$bundle"
     codesign --force --sign - "$bundle"
     ditto -c -k --keepParent --norsrc --noextattr "$bundle" "$stage/Dynamic-Notch-macOS.zip"
 fi
@@ -158,6 +160,7 @@ fi
 # Verify the copy delivered to users, including any stapled notarization ticket.
 ditto -x -k "$stage/Dynamic-Notch-macOS.zip" "$stage/Verification"
 archived_bundle="$stage/Verification/Dynamic Notch.app"
+xattr -cr "$archived_bundle"
 codesign --verify --deep --strict "$archived_bundle"
 if [[ -n "$identity" ]]; then
     xcrun stapler validate "$archived_bundle"

@@ -5,12 +5,14 @@ struct NotchDetailView: View {
     @ObservedObject private var agenda: AgendaStore
     @ObservedObject private var media: MediaStore
     let detail: NotchDetail
+    var widgetSettings: (DashboardWidget) -> Void = { _ in }
 
-    init(state: DynamicNotchState, detail: NotchDetail) {
+    init(state: DynamicNotchState, detail: NotchDetail, widgetSettings: @escaping (DashboardWidget) -> Void = { _ in }) {
         self.state = state
         self.agenda = state.agenda
         self.media = state.media
         self.detail = detail
+        self.widgetSettings = widgetSettings
     }
 
     var body: some View {
@@ -65,7 +67,9 @@ struct NotchDetailView: View {
                 EmptyNotice(icon: "calendar", title: "Event unavailable", detail: "Return to Calendar to refresh the day.", tint: NotchDesign.calendar)
             }
         case .weather, .systemWeather:
-            NotchWeatherView(store: state.weather)
+            NotchWeatherView(store: state.weather,
+                             dynamicWeather: state.dynamicWeather,
+                             openSettings: { widgetSettings(.weather) })
         case .camera, .systemCamera:
             CameraMirror(mirror: state.camera, active: state.expanded && state.detail == detail) {
                 state.activateCamera(for: detail)

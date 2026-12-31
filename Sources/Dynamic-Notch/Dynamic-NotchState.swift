@@ -406,6 +406,7 @@ final class DynamicNotchState: ObservableObject {
     private var batteryMonitor: AnyCancellable?
     private var batteryGlanceTask: Task<Void, Never>?
     let weather: WeatherStore
+    let dynamicWeather: DynamicWeatherStore
     let media: MediaStore
     private var clock: Timer?
     private var namedTimerObserver: AnyCancellable?
@@ -438,7 +439,9 @@ final class DynamicNotchState: ObservableObject {
         }
         tabOrder = order
         idleArt = defaults.data(forKey: "Notch.idleArt").flatMap { try? JSONDecoder().decode(ShelfFile.self, from: $0) }
-        self.weather = weather ?? WeatherStore(defaults: defaults)
+        let resolvedWeather = weather ?? WeatherStore(defaults: defaults)
+        self.weather = resolvedWeather
+        self.dynamicWeather = DynamicWeatherStore(defaults: defaults, weather: resolvedWeather)
         alerts = NotchAlerts(defaults: defaults)
         files = Self.load("Cove.files", from: defaults)
         focusTotal = defaults.data(forKey: "Notch.focusTotal").flatMap { try? JSONDecoder().decode(FocusTotal.self, from: $0) } ?? .init()

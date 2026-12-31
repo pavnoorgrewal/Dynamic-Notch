@@ -9,6 +9,7 @@ struct SettingsArchive: Codable {
     var dockOrder = DynamicNotchTab.allCases
     var values: [String: Value] = [:]
     var display: String?
+    var dynamicWeather: DynamicWeatherConfiguration?
 
     enum Value: Codable, Equatable {
         case flag(Bool), seconds(Double), number(Int), text(String)
@@ -89,6 +90,7 @@ struct SettingsArchive: Codable {
 
     func isValid() -> Bool {
         format == 1 && configuration.isValid && (home?.isValid ?? true) && library.isValid &&
+        (dynamicWeather?.isValid ?? true) &&
         !dockOrder.isEmpty && Set(dockOrder).count == dockOrder.count &&
         (display?.utf8.count ?? 0) <= 128 &&
         values.allSatisfy { key, value in Self.rules[key].map { Self.permits(value, key: key, expected: $0) } ?? false }
@@ -116,6 +118,7 @@ struct SettingsArchive: Codable {
         }
         result.values["Notch.compactMediaArtwork"] = .flag(NotchInteraction.showsCompactArtwork(in: state.defaults))
         result.display = state.defaults.string(forKey: "Cove.display")
+        result.dynamicWeather = state.dynamicWeather.configuration
         return result
     }
 
@@ -151,6 +154,11 @@ struct SettingsArchive: Codable {
         state.reconcileDestination()
         state.agenda.syncPreferencesFromDefaults()
         state.weather.syncPreferencesFromDefaults()
+        if let dynamicWeather {
+            state.dynamicWeather.configuration = dynamicWeather
+        } else {
+            state.dynamicWeather.reset()
+        }
         state.refreshFocusNotificationSchedule()
         state.media.reloadConfiguration()
     }

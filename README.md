@@ -47,6 +47,7 @@ See artwork, title, and artist with playback controls, a seek bar, and elapsed t
 
 - **Drop Box** temporarily holds file and link references. Quick Look, Finder, sharing, and drag-out are available from the shelf. Removing a reference preserves its original file.
 - **Weather** shows current conditions, feels-like temperature, highs and lows, and an hourly forecast for your selected city. Celsius and Fahrenheit are configurable.
+- **Dynamic Weather** brings Weatherling-inspired falling rain, snow, autumn leaves, fog, and sunlight from the top edge of your display—with window-edge settling, pointer interaction, optional local-weather sync (plus Invert mode), and zero Screen Recording or Accessibility permissions. Control it from the Weather panel, menu bar, or **Settings → Weather**.
 - **Clipboard and Notes** keep searchable clips and editable notes close at hand, with controls for clipboard capture and retention.
 - **Reminders, Camera, and System Monitor** bring your lists, an on-demand camera mirror, and system readings into the same notch interface.
 

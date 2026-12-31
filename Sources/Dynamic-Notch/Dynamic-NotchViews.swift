@@ -439,7 +439,7 @@ struct DynamicNotchRoot: View {
         switch state.page {
         case .home:
             if let detail = state.detail {
-                NotchDetailView(state: state, detail: detail)
+                NotchDetailView(state: state, detail: detail, widgetSettings: widgetSettings)
             } else {
                 HomeView(state: state, edit: editDashboard, settings: settings)
             }
